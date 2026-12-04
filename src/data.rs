@@ -369,24 +369,125 @@ pub fn cd_icon_url(path: &str) -> String {
 }
 
 /// 目前最新賽季編號（用來抓對應的英文名稱檔）
-pub fn latest_set(st: &Statics) -> Option<u32> {
-    st.map.keys().filter_map(|k| k.strip_prefix("DA_")?.split('_').next()?.parse::<u32>().ok()).max()
+/// 從 id 取出賽季編號：`DA_18_Teemo` → 18、`DA_Lulu19`／`DA_Juggernaut19_Emblem` → 19
+fn set_of(id: &str) -> Option<u32> {
+    let rest = id.strip_prefix("DA_")?;
+    let first = rest.split('_').next()?;
+    if let Ok(n) = first.parse::<u32>() {
+        return Some(n);
+    }
+    let digits = first.len() - first.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    if digits == 0 || digits == first.len() {
+        return None;
+    }
+    first[first.len() - digits..].parse().ok()
 }
 
-/// tactics.tools 的 en.js：每行 `window.sNNXxxi18n = {...};`，取出 id → 英文名稱
+pub fn latest_set(st: &Statics) -> Option<u32> {
+    st.map.keys().filter_map(|k| set_of(k)).filter(|&n| n < 100).max()
+}
+
+/// tactics.tools 的 en.js：每行 `window.sNNXxxi18n = {...};`，取出 id → 英文名稱。
+/// 羈絆說明（`_desc`）裡的「(2) … (4) …」用來補上缺少的階段人數。
 pub fn apply_english(st: &mut Statics, js: &str) {
+    // id 大小寫可能不同（Riot：DA_Kaisa19、tactics.tools：DA_KaiSa19），用小寫對照補上別名
+    let lower: HashMap<String, String> = st.map.keys().map(|k| (k.to_ascii_lowercase(), k.clone())).collect();
     for line in js.lines() {
         let (Some(a), Some(b)) = (line.find('{'), line.rfind('}')) else { continue };
         let Ok(map) = serde_json::from_str::<HashMap<String, serde_json::Value>>(&line[a..=b]) else { continue };
         for (k, v) in map {
-            if k.ends_with("_desc") {
+            let Some(text) = v.as_str() else { continue };
+            if let Some(base) = k.strip_suffix("_desc") {
+                if let Some(e) = st.map.get_mut(base) {
+                    if e.tiers.is_empty() && e.cost == 0 && e.parts.is_empty() {
+                        e.tiers = trait_tiers(text);
+                    }
+                }
                 continue;
             }
-            if let (Some(name), Some(e)) = (v.as_str(), st.map.get_mut(&k)) {
-                e.en = name.to_string();
+            if !st.map.contains_key(&k) {
+                if let Some(e) = lower.get(&k.to_ascii_lowercase()).and_then(|o| st.map.get(o)).cloned() {
+                    st.map.insert(k.clone(), e);
+                }
+            }
+            if let Some(e) = st.map.get_mut(&k) {
+                e.en = text.to_string();
             }
         }
     }
+}
+
+/// 從羈絆說明取出各階段人數：「(2)」「(3<img…」「<row>3)」等寫法，只保留遞增的部分
+fn trait_tiers(desc: &str) -> Vec<u8> {
+    let b = desc.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let start = if b[i] == b'(' {
+            Some(i + 1)
+        } else if b[i..].starts_with(b"<row>") {
+            Some(i + 5)
+        } else {
+            None
+        };
+        if let Some(st) = start {
+            let mut j = st;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            let next = b.get(j).copied().unwrap_or(b' ');
+            let ok = j > st && if b[i] == b'(' { next != b'%' && next != b'.' } else { next == b')' };
+            if ok {
+                if let Ok(n) = desc[st..j].parse::<u8>() {
+                    if n <= 15 && out.last().is_none_or(|&l| n > l) {
+                        out.push(n);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+#[derive(Deserialize)]
+struct DdFile {
+    data: HashMap<String, DdEntry>,
+}
+
+#[derive(Deserialize)]
+struct DdEntry {
+    name: Option<String>,
+    cost: Option<u8>,
+    image: Option<DdImage>,
+}
+
+#[derive(Deserialize)]
+struct DdImage {
+    full: Option<String>,
+    icon: Option<String>,
+    group: Option<String>,
+}
+
+/// Riot Data Dragon（繁中）：Community Dragon 還沒更新到新賽季時，補上缺少的英雄、羈絆、裝備
+/// 的名稱、費用和圖示。已有的項目不覆寫（Community Dragon 的資料比較完整）。
+pub fn apply_ddragon(st: &mut Statics, version: &str, file: &[u8]) -> Result<(), String> {
+    let f: DdFile = serde_json::from_slice(file).map_err(|e| format!("Data Dragon 格式錯誤：{e}"))?;
+    for (id, e) in f.data {
+        if st.map.contains_key(&id) {
+            continue;
+        }
+        let Some(name) = e.name else { continue };
+        let icon = e
+            .image
+            .and_then(|im| {
+                let file = im.icon.or(im.full)?;
+                Some(format!("https://ddragon.leagueoflegends.com/cdn/{version}/img/{}/{file}", im.group?))
+            })
+            .unwrap_or_default();
+        st.map.insert(id, StaticEntry { name, cost: e.cost.unwrap_or(0), icon, ..Default::default() });
+    }
+    Ok(())
 }
 
 pub fn parse_statics(bytes: &[u8]) -> Result<Statics, String> {
@@ -537,4 +638,26 @@ pub fn parse_entity(bytes: &[u8]) -> Result<EntityDetail, String> {
         items: if raw.items.first().is_some_and(|i| i.get("id").is_some()) { rels(&raw.items) } else { vec![] },
         regions,
     })
+}
+
+#[cfg(test)]
+mod set19_tests {
+    use super::*;
+
+    #[test]
+    fn set_numbers() {
+        assert_eq!(set_of("DA_18_Teemo"), Some(18));
+        assert_eq!(set_of("DA_Lulu19"), Some(19));
+        assert_eq!(set_of("DA_Juggernaut19_Emblem"), Some(19));
+        assert_eq!(set_of("DA_Component_BFSword"), None);
+        assert_eq!(set_of("DA_Bloodthirster"), None);
+    }
+
+    #[test]
+    fn tiers_from_desc() {
+        assert_eq!(trait_tiers("x<br><row>(2) 12% a</row><row>(4) 18%</row><row>(6) 30%</row>"), vec![2, 4, 6]);
+        assert_eq!(trait_tiers("<row>3) a</row><row>5) b</row><row>7) c</row>"), vec![3, 5, 7]);
+        assert_eq!(trait_tiers("<row>(2) a</row><row>(3) b</row>(4) c<row>"), vec![2, 3, 4]);
+        assert_eq!(trait_tiers("Gain 25/40/55 Armor (50%) — no tiers"), Vec::<u8>::new());
+    }
 }

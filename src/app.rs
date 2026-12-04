@@ -91,6 +91,8 @@ pub struct App {
     /// 正在下載中
     pending: HashSet<(Kind, Filter)>,
     statics_pending: bool,
+    /// 這次執行已經因為缺少新賽季資料重抓過靜態資料
+    statics_retried: bool,
     pub error: Option<String>,
     pub offline: bool,
     pub icons: IconStore,
@@ -139,6 +141,7 @@ impl App {
             requested: HashSet::new(),
             pending: HashSet::new(),
             statics_pending: false,
+            statics_retried: false,
             error: None,
             offline: false,
             icons: IconStore { map: HashMap::new(), loader: net::IconLoader::new(tx.clone(), ctx.clone(), 8), nav: None },
@@ -227,6 +230,19 @@ impl App {
         } else if !self.entities.contains_key(k) && self.ent_pending.contains(k) {
             // 還在預載佇列裡排隊：移到最前面
             self.ent_loader.push_front(k.clone());
+        }
+    }
+
+    /// 統計資料裡有不認識的英雄（新賽季剛上線、靜態資料快取還沒過期）：重抓一次靜態資料
+    fn check_statics(&mut self) {
+        if self.statics_pending || self.statics_retried {
+            return;
+        }
+        let Some(stats) = self.stats.get(&self.filter) else { return };
+        if stats.units.iter().any(|u| self.statics.entry(&u.id).is_none()) {
+            self.statics_retried = true;
+            self.statics_pending = true;
+            net::fetch_statics(self.tx.clone(), self.ctx.clone());
         }
     }
 
@@ -380,6 +396,7 @@ impl eframe::App for App {
         }
         self.handle_messages();
         self.prefetch_entities();
+        self.check_statics();
         ui::top_bar(self, ctx);
         ui::status_bar(self, ctx);
         egui::CentralPanel::default().show(ctx, |ui| ui::central(self, ui));

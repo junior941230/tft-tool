@@ -85,7 +85,7 @@ pub fn status_bar(app: &mut App, ctx: &egui::Context) {
                     s += &format!(" · {what}更新 {} ms", d.as_millis());
                 }
                 ui.weak(s);
-                ui.weak("資料來源：tactics.tools / Community Dragon");
+                ui.weak("資料來源：tactics.tools / Community Dragon / Riot Data Dragon");
             });
         });
     });
@@ -134,7 +134,18 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
                 ui.label(RichText::new("費用").strong());
                 let mut cost = app.ui.cost;
                 ui.selectable_value(&mut cost, None, "全部");
-                for c in 1..=5u8 {
+                // 依這個賽季實際有的費用產生按鈕（S19 有 7 費）
+                let mut costs: Vec<u8> = app
+                    .stats
+                    .get(&app.filter)
+                    .map(|d| d.units.iter().map(|u| app.statics.cost(&u.id)).filter(|&c| c > 0).collect())
+                    .unwrap_or_default();
+                costs.sort_unstable();
+                costs.dedup();
+                if costs.is_empty() {
+                    costs = (1..=5).collect();
+                }
+                for c in costs {
                     let t = RichText::new(format!("{c} 費")).color(cost_color(c)).strong();
                     ui.selectable_value(&mut cost, Some(c), t);
                 }
@@ -640,6 +651,7 @@ pub(crate) fn cost_color(c: u8) -> Color32 {
         3 => Color32::from_rgb(50, 120, 220),
         4 => Color32::from_rgb(170, 70, 220),
         5 => Color32::from_rgb(230, 180, 40),
+        6.. => Color32::from_rgb(235, 90, 70),
         _ => Color32::from_rgb(90, 90, 90),
     }
 }

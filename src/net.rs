@@ -29,7 +29,7 @@ fn client() -> &'static reqwest::blocking::Client {
     static C: OnceLock<reqwest::blocking::Client> = OnceLock::new();
     C.get_or_init(|| {
         reqwest::blocking::Client::builder()
-            .user_agent("tft-tool/0.1.1")
+            .user_agent("tft-tool/0.1.2")
             .gzip(true)
             .brotli(true)
             .connect_timeout(Duration::from_secs(5))
@@ -154,10 +154,27 @@ pub fn fetch_comps(f: Filter, tx: Sender<Msg>, ctx: egui::Context) {
     });
 }
 
+fn apply_ddragon(st: &mut Statics) -> Result<(), String> {
+    let versions: Vec<String> = serde_json::from_slice(&get("https://ddragon.leagueoflegends.com/api/versions.json")?)
+        .map_err(|e| e.to_string())?;
+    let v = versions.first().ok_or("沒有版本")?;
+    for f in ["tft-champion", "tft-trait", "tft-item"] {
+        let bytes = get(&format!("https://ddragon.leagueoflegends.com/cdn/{v}/data/zh_TW/{f}.json"))?;
+        data::apply_ddragon(st, v, &bytes)?;
+    }
+    Ok(())
+}
+
 pub fn fetch_statics(tx: Sender<Msg>, ctx: egui::Context) {
     std::thread::spawn(move || {
         let t = Instant::now();
         let mut r = get(STATICS_URL).and_then(|b| data::parse_statics(&b));
+        if let Ok(st) = &mut r {
+            // 新賽季剛上線時 Community Dragon 可能還沒更新，用 Riot Data Dragon 補
+            if let Err(e) = apply_ddragon(st) {
+                eprintln!("Data Dragon：{e}");
+            }
+        }
         // 英文名稱（搜尋用）；抓不到也不影響中文
         if let Ok(st) = &mut r {
             if let Some(set) = data::latest_set(st) {
