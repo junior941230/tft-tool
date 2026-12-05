@@ -30,7 +30,7 @@ fn client() -> &'static reqwest::blocking::Client {
     static C: OnceLock<reqwest::blocking::Client> = OnceLock::new();
     C.get_or_init(|| {
         reqwest::blocking::Client::builder()
-            .user_agent("tft-tool/0.1.3")
+            .user_agent("tft-tool/0.2.0")
             .gzip(true)
             .brotli(true)
             .connect_timeout(Duration::from_secs(5))
