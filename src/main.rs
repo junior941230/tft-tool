@@ -20,7 +20,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("TFT 統計")
             .with_inner_size([1600.0, 980.0])
-            .with_min_inner_size([1000.0, 600.0]),
+            .with_min_inner_size([1000.0, 600.0])
+            .with_icon(window_icon()),
         vsync: true,
         ..Default::default()
     };
@@ -33,6 +34,13 @@ fn main() -> eframe::Result {
             Ok(Box::new(app::App::new(cc, t0)))
         }),
     )
+}
+
+/// 視窗與工作列圖示（編進執行檔）
+fn window_icon() -> egui::IconData {
+    let img = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("icon").to_rgba8();
+    let (width, height) = img.dimensions();
+    egui::IconData { rgba: img.into_raw(), width, height }
 }
 
 /// 載入系統的微軟正黑體，讓中文能顯示。egui 只在用到某個字時才把字形畫進圖集。

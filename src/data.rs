@@ -141,6 +141,12 @@ struct RawComp {
     /// [等級, 場數, 名次總和]
     levels: Vec<(f64, f64, f64)>,
     comps: Vec<RawVariant>,
+    spat_comps: Vec<RawVariant>,
+    non_spat_comps: Vec<RawVariant>,
+    spat_comps2: Vec<RawVariant>,
+    non_spat_comps2: Vec<RawVariant>,
+    /// [英雄, 星級, 名次差]
+    unit_deltas: Vec<(String, f64, f64)>,
     lvl9_comps: Vec<RawVariant>,
     top_players: Vec<serde_json::Value>,
     code: Option<String>,
@@ -180,33 +186,22 @@ pub fn parse_comps(bytes: &[u8]) -> Result<CompsData, String> {
 fn comp_row(c: RawComp, total: f32) -> CompRow {
     let n = c.count.max(1) as f64;
 
-    // 英雄出現率：同一隻英雄不同星級加總；星級取最常見的
-    let mut agg: Vec<(String, f64, u8, f64)> = Vec::new(); // (id, 總場數, 最常見星級, 該星級場數)
-    for (id, star, cnt, _) in &c.units {
-        match agg.iter_mut().find(|a| &a.0 == id) {
-            Some(a) => {
-                a.1 += cnt;
-                if *cnt > a.3 {
-                    a.2 = *star as u8;
-                    a.3 = *cnt;
-                }
-            }
-            None => agg.push((id.clone(), *cnt, *star as u8, *cnt)),
-        }
-    }
-    agg.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
     let share = |x: f64| (x / n).min(1.0) as f32;
-    let core: Vec<(String, u8, f32)> =
-        agg.iter().filter(|a| a.1 / n >= 0.5).map(|a| (a.0.clone(), a.2, share(a.1))).collect();
-    let flex: Vec<(String, u8, f32)> = agg
-        .iter()
-        .filter(|a| a.1 / n >= 0.25 && a.1 / n < 0.5)
-        .map(|a| (a.0.clone(), a.2, share(a.1)))
-        .collect();
+    // 英雄出現率（不分星級加總）
+    let freq = |u: &str| c.units.iter().filter(|e| e.0 == u).map(|e| e.2).sum::<f64>() / n;
+    let (core_ids, flex_ids) = core_and_flex(&c);
+    let with_share = |ids: Vec<String>| -> Vec<(String, f32)> {
+        ids.into_iter().map(|u| {
+            let f = freq(&u).min(1.0) as f32;
+            (u, f)
+        }).collect()
+    };
+    let core = with_share(core_ids);
+    let flex = with_share(flex_ids);
+    let star_scores = star_scores(&c);
 
     let carries_w: Vec<(String, f32)> = c.carry_units.iter().map(|(id, w)| (id.clone(), *w as f32)).collect();
     let carries: Vec<String> = c.carry_units.into_iter().map(|(id, _)| id).collect();
-    let core_units = core.iter().map(|u| u.0.clone()).filter(|id| !carries.contains(id)).collect();
 
     // 裝備：名次差越負越好
     let mut deltas = c.item_deltas;
@@ -214,7 +209,7 @@ fn comp_row(c: RawComp, total: f32) -> CompRow {
     let unit_items = core
         .iter()
         .chain(&flex)
-        .map(|(u, _, _)| {
+        .map(|(u, _)| {
             let items: Vec<String> =
                 deltas.iter().filter(|d| &d.0 == u).take(3).map(|d| d.1.clone()).collect();
             (u.clone(), items)
@@ -284,12 +279,12 @@ fn comp_row(c: RawComp, total: f32) -> CompRow {
         win: c.win as f32 * 100.0 / n as f32,
         lp_delta: c.lp_delta,
         carries,
-        core_units,
         traits,
         detail: CompDetail {
             play_rate: c.count as f32 * 8.0 / total,
             core,
             flex,
+            star_scores,
             unit_items,
             item_tiers,
             carries: carries_w,
@@ -303,6 +298,85 @@ fn comp_row(c: RawComp, total: f32) -> CompRow {
             code: c.code.unwrap_or_default(),
         },
     }
+}
+
+/// 核心／彈性英雄，照 tactics.tools 網頁的算法：
+/// - 核心：最常見的 5 種站位（優先用沒有徽章的站位）都有的英雄
+/// - 彈性：從站位中挑出「代表站位」，扣掉核心後剩下的英雄
+fn core_and_flex(c: &RawComp) -> (Vec<String>, Vec<String>) {
+    let boards = if !c.non_spat_comps2.is_empty() { &c.non_spat_comps2 } else { &c.spat_comps2 };
+    let boards = if boards.is_empty() { &c.comps } else { boards };
+    let mut top: Vec<&RawVariant> = boards.iter().collect();
+    top.sort_by(|a, b| b.count.cmp(&a.count)); // 穩定排序，同場數維持原順序
+    top.truncate(5);
+    let mut core: Vec<String> = Vec::new();
+    if let Some(first) = top.first() {
+        for u in &first.units {
+            if !core.contains(u) && top.iter().all(|b| b.units.contains(u)) {
+                core.push(u.clone());
+            }
+        }
+    }
+
+    // 代表站位：包含所有核心英雄的站位中分數最低者
+    let pool = if !c.non_spat_comps.is_empty() { &c.non_spat_comps } else { &c.spat_comps };
+    let mut cands: Vec<&RawVariant> = pool.iter().filter(|b| core.iter().all(|u| b.units.contains(u))).collect();
+    if cands.is_empty() {
+        cands = pool.iter().collect();
+    }
+    let n = c.count.max(1) as f64;
+    let freq = |u: &str| c.units.iter().filter(|e| e.0 == u).map(|e| e.2).sum::<f64>() / n;
+    let score = |b: &RawVariant| {
+        let mut f: Vec<f64> = b.units.iter().map(|u| freq(u)).collect();
+        f.sort_by(|a, b| b.total_cmp(a));
+        let prod: f64 = f.iter().take(6).product();
+        let r = (b.place - c.place) as f64;
+        let i = b.count as f64 / n;
+        let o = -100.0 * i.sqrt() * r / (1.0 - i);
+        (r + o) * prod.sqrt()
+    };
+    // 網站的比較函式把 NaN 排在最前面
+    let key = |b: &RawVariant| {
+        let s = score(b);
+        if s.is_nan() { f64::NEG_INFINITY } else { s }
+    };
+    let mut flex: Vec<String> = Vec::new();
+    if let Some(best) = cands.iter().min_by(|a, b| key(a).total_cmp(&key(b))) {
+        let mut rest = best.units.clone();
+        for u in &core {
+            if let Some(i) = rest.iter().position(|x| x == u) {
+                rest.remove(i);
+            }
+        }
+        // 網站保留站位裡重複的英雄（例如同一隻放兩隻），這裡也照樣保留
+        flex = rest;
+    }
+    (core, flex)
+}
+
+/// 升星分數（tactics.tools 用來決定卡片上的星星）：
+/// 升星後名次進步多少 × sqrt(升星的比例)。費用門檻在 CompDetail::star_of 判斷。
+fn star_scores(c: &RawComp) -> Vec<(String, Option<f32>, Option<f32>)> {
+    let mut ids: Vec<&String> = Vec::new();
+    for b in &c.comps {
+        for u in &b.units {
+            if !ids.contains(&u) {
+                ids.push(u);
+            }
+        }
+    }
+    let delta = |id: &str, star: f64| c.unit_deltas.iter().find(|d| d.0 == id && d.1 == star).map(|d| d.2);
+    let score = |id: &str, hi: f64, lo: f64| -> Option<f32> {
+        let (dh, dl) = (delta(id, hi)?, delta(id, lo)?);
+        let at: f64 = c.units.iter().filter(|e| e.0 == id && e.1 == hi).map(|e| e.2).next().unwrap_or(0.0);
+        let rest: f64 = c.units.iter().filter(|e| e.0 == id && e.1 != hi).map(|e| e.2).sum();
+        let total = at + rest;
+        if total <= 0.0 {
+            return None;
+        }
+        Some(((at / total).sqrt() * (dl - dh)) as f32)
+    };
+    ids.into_iter().map(|id| (id.clone(), score(id, 3.0, 2.0), score(id, 2.0, 1.0))).collect()
 }
 
 // ---------- Community Dragon zh_tw.json ----------
@@ -370,7 +444,7 @@ pub fn cd_icon_url(path: &str) -> String {
 
 /// 目前最新賽季編號（用來抓對應的英文名稱檔）
 /// 從 id 取出賽季編號：`DA_18_Teemo` → 18、`DA_Lulu19`／`DA_Juggernaut19_Emblem` → 19
-fn set_of(id: &str) -> Option<u32> {
+pub(crate) fn set_of(id: &str) -> Option<u32> {
     let rest = id.strip_prefix("DA_")?;
     let first = rest.split('_').next()?;
     if let Ok(n) = first.parse::<u32>() {
@@ -413,6 +487,26 @@ pub fn apply_english(st: &mut Statics, js: &str) {
             if let Some(e) = st.map.get_mut(&k) {
                 e.en = text.to_string();
             }
+        }
+    }
+}
+
+/// tactics.tools 的 data.js（`window.dataNN=JSON.parse(`...`)`）：取出英雄的陣容規劃器代碼
+pub fn apply_unit_codes(st: &mut Statics, js: &str) {
+    let (Some(a), Some(b)) = (js.find("JSON.parse(`"), js.rfind("`)")) else { return };
+    let Some(body) = js.get(a + "JSON.parse(`".len()..b) else { return };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return };
+    let Some(units) = v.get("units").and_then(|u| u.as_object()) else { return };
+    let lower: HashMap<String, String> = st.map.keys().map(|k| (k.to_ascii_lowercase(), k.clone())).collect();
+    for (id, u) in units {
+        let Some(code) = u.get("code").and_then(|c| c.as_str()) else { continue };
+        if !st.map.contains_key(id) {
+            if let Some(e) = lower.get(&id.to_ascii_lowercase()).and_then(|o| st.map.get(o)).cloned() {
+                st.map.insert(id.clone(), e);
+            }
+        }
+        if let Some(e) = st.map.get_mut(id) {
+            e.code = code.to_string();
         }
     }
 }
@@ -659,5 +753,22 @@ mod set19_tests {
         assert_eq!(trait_tiers("<row>3) a</row><row>5) b</row><row>7) c</row>"), vec![3, 5, 7]);
         assert_eq!(trait_tiers("<row>(2) a</row><row>(3) b</row>(4) c<row>"), vec![2, 3, 4]);
         assert_eq!(trait_tiers("Gain 25/40/55 Armor (50%) — no tiers"), Vec::<u8>::new());
+    }
+}
+
+#[cfg(test)]
+mod comp_tests {
+    /// 和網站比對用：TFT_COMPS_JSON=檔案路徑 cargo test --release dump_core_flex -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn dump_core_flex() {
+        let path = std::env::var("TFT_COMPS_JSON").expect("TFT_COMPS_JSON");
+        let d = super::parse_comps(&std::fs::read(path).unwrap()).unwrap();
+        for c in &d.comps {
+            let core: Vec<&str> = c.detail.core.iter().map(|x| x.0.as_str()).collect();
+            let flex: Vec<&str> = c.detail.flex.iter().map(|x| x.0.as_str()).collect();
+            let stars: Vec<String> = c.detail.star_scores.iter().map(|(u, a, b)| format!("{u}:{}:{}", a.unwrap_or(f32::NAN), b.unwrap_or(f32::NAN))).collect();
+            println!("{}|{}|{}|{}|{}", c.carries.iter().take(2).cloned().collect::<Vec<_>>().join(","), c.count, core.join(","), flex.join(","), stars.join(";"));
+        }
     }
 }

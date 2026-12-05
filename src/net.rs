@@ -181,6 +181,10 @@ pub fn fetch_statics(tx: Sender<Msg>, ctx: egui::Context) {
                 if let Ok(js) = get(&format!("https://ap.tft.tools/static/s{set}/en.js")) {
                     data::apply_english(st, &String::from_utf8_lossy(&js));
                 }
+                // 英雄的陣容規劃器代碼（複製陣容代碼用）
+                if let Ok(js) = get(&format!("https://ap.tft.tools/static/s{set}/data.js")) {
+                    data::apply_unit_codes(st, &String::from_utf8_lossy(&js));
+                }
             }
         }
         if let Ok(d) = &r {

@@ -164,12 +164,15 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let search = &mut app.ui.search[app.tab as usize];
+            let tab = app.tab as usize;
+            let search = &mut app.ui.search[tab];
             if !search.is_empty() && ui.button("清除").clicked() {
                 search.clear();
             }
+            // 固定 Id：「清除」按鈕出現時自動 Id 會變，焦點就會掉
             let r = ui.add(
                 egui::TextEdit::singleline(search)
+                    .id(egui::Id::new(("search", tab)))
                     .hint_text("🔍 搜尋（中文／英文，可模糊）")
                     .desired_width(260.0),
             );
@@ -239,7 +242,8 @@ fn comps_tab(app: &mut App, ui: &mut Ui) {
         if search.is_empty() {
             return true;
         }
-        let ids = c.carries.iter().chain(&c.core_units).chain(c.traits.iter().map(|(t, _)| t));
+        let units = c.detail.core.iter().chain(&c.detail.flex).map(|(u, _)| u);
+        let ids = c.carries.iter().chain(units).chain(c.traits.iter().map(|(t, _)| t));
         let names: Vec<&str> = ids.flat_map(|id| [st.name(id), st.en(id)]).collect();
         crate::search::matches(search, &names)
     };
@@ -255,7 +259,8 @@ fn comps_tab(app: &mut App, ui: &mut Ui) {
     let mut idx = sorted(&data.comps, keep, key, asc);
     crate::search::rank(&mut idx, search, |i| {
         let c = &data.comps[i];
-        let ids = c.carries.iter().chain(&c.core_units).chain(c.traits.iter().map(|(t, _)| t));
+        let units = c.detail.core.iter().chain(&c.detail.flex).map(|(u, _)| u);
+        let ids = c.carries.iter().chain(units).chain(c.traits.iter().map(|(t, _)| t));
         let names: Vec<&str> = ids.flat_map(|id| [st.name(id), st.en(id)]).collect();
         crate::search::score(search, &names).unwrap_or(0)
     });
@@ -287,12 +292,19 @@ fn comps_tab(app: &mut App, ui: &mut Ui) {
                         ui.label(RichText::new(crate::detail::comp_name(st, c)).strong());
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
-                            for u in &c.carries {
-                                unit_icon(ui, icons, st, u, 34.0);
+                            // 和網站一樣：核心（依費用）＋彈性
+                            let mut core: Vec<&str> = c.detail.core.iter().map(|(u, _)| u.as_str()).collect();
+                            core.sort_by_key(|u| st.cost(u));
+                            for u in core {
+                                unit_icon(ui, icons, st, u, 32.0);
                             }
-                            ui.add_space(8.0);
-                            for u in &c.core_units {
-                                unit_icon(ui, icons, st, u, 26.0);
+                            if !c.detail.flex.is_empty() {
+                                ui.add_space(8.0);
+                                let mut flex: Vec<&str> = c.detail.flex.iter().map(|(u, _)| u.as_str()).collect();
+                                flex.sort_by_key(|u| st.cost(u));
+                                for u in flex {
+                                    unit_icon(ui, icons, st, u, 26.0);
+                                }
                             }
                         });
                     });

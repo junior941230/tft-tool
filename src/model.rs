@@ -82,8 +82,6 @@ pub struct CompRow {
     pub win: f32,
     pub lp_delta: f32,
     pub carries: Vec<String>,
-    /// 常駐英雄（出現率 >= 50%），依出現率排序
-    pub core_units: Vec<String>,
     /// (羈絆 id, 階段)，依出現率排序
     pub traits: Vec<(String, u8)>,
     pub detail: CompDetail,
@@ -94,10 +92,12 @@ pub struct CompRow {
 pub struct CompDetail {
     /// 出場率：平均每場對局（8 人）有幾位玩家使用
     pub play_rate: f32,
-    /// 核心英雄（出現率 >= 50%）：(id, 最常見星級, 出現率)
-    pub core: Vec<(String, u8, f32)>,
-    /// 彈性英雄（出現率 25%～50%）
-    pub flex: Vec<(String, u8, f32)>,
+    /// 核心英雄（和 tactics.tools 相同：最常見的 5 種站位都有的英雄）：(id, 出現率)
+    pub core: Vec<(String, f32)>,
+    /// 彈性英雄（代表站位扣掉核心）：(id, 出現率)
+    pub flex: Vec<(String, f32)>,
+    /// 升星分數：(id, 3 星對 2 星, 2 星對 1 星)，畫面上依費用判斷要不要標星
+    pub star_scores: Vec<(String, Option<f32>, Option<f32>)>,
     /// 每隻英雄最好的裝備：(英雄, [裝備])
     pub unit_items: Vec<(String, Vec<String>)>,
     /// 裝備排行（名次差越負越好）：(裝備, [適合的英雄], 名次差)
@@ -118,6 +118,27 @@ pub struct CompDetail {
     pub top_players: Vec<(String, String)>,
     /// 遊戲內陣容規劃器可匯入的代碼
     pub code: String,
+}
+
+impl CompDetail {
+    /// 卡片上要標的星級（和 tactics.tools 相同）：Some((星級, 是否金色＝優先追)）
+    pub fn star_of(&self, id: &str, cost: u8) -> Option<(u8, bool)> {
+        let (_, s32, s21) = self.star_scores.iter().find(|s| s.0 == id)?;
+        let u = if cost != 5 { (*s32)? } else { (*s21)? };
+        let (prio, other) = match cost {
+            4 => (11.5, 11.25),
+            1..=3 => (0.25, 0.15),
+            _ => (10.5, 0.93),
+        };
+        let level = if cost == 5 { 2 } else { 3 };
+        if u > prio {
+            Some((level, true))
+        } else if u > other {
+            Some((level, false))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -150,6 +171,8 @@ pub struct StaticEntry {
     pub parts: Vec<String>,
     /// 英文名稱（搜尋用）
     pub en: String,
+    /// 遊戲內陣容規劃器用的英雄代碼（3 碼十六進位，來自 tactics.tools）
+    pub code: String,
 }
 
 /// 裝備類別（從 id 判斷）
@@ -258,6 +281,29 @@ impl Statics {
             _ => pretty_id(id),
         }
     }
+    /// 遊戲內陣容規劃器的代碼，格式和 tactics.tools 相同：
+    /// "02" + 每隻英雄 3 碼（最多 10 隻，依費用排序）+ 空位補 "000" + "TFTSet<賽季>"。
+    /// 有英雄沒有代碼時回傳 None。
+    pub fn team_code(&self, units: &[&str]) -> Option<String> {
+        let mut units: Vec<&str> = units.iter().copied().take(10).collect();
+        if units.is_empty() {
+            return None;
+        }
+        units.sort_by_key(|u| self.cost(u)); // 穩定排序，同費用維持原順序
+        let mut out = String::from("02");
+        for u in &units {
+            let c = &self.entry(u)?.code;
+            if c.len() != 3 {
+                return None;
+            }
+            out.push_str(&c.to_ascii_lowercase());
+        }
+        out.push_str(&"000".repeat(10 - units.len()));
+        let set = units.iter().find_map(|u| crate::data::set_of(u))?;
+        out.push_str(&format!("TFTSet{set}"));
+        Some(out)
+    }
+
     pub fn entry(&self, id: &str) -> Option<&StaticEntry> {
         self.map.get(id)
     }
@@ -279,3 +325,30 @@ pub fn now_secs() -> u64 {
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+mod team_code_tests {
+    use super::*;
+
+    fn st(units: &[(&str, u8, &str)]) -> Statics {
+        let mut s = Statics::default();
+        for (id, cost, code) in units {
+            s.map.insert(id.to_string(), StaticEntry { cost: *cost, code: code.to_string(), ..Default::default() });
+        }
+        s
+    }
+
+    #[test]
+    fn encodes_like_tactics_tools() {
+        let s = st(&[("DA_Gnar19", 1, "402"), ("DA_Olaf19", 1, "447"), ("DA_Vayne19", 2, "437"), ("DA_Zac19", 4, "442")]);
+        // 依費用排序、補 000 到 10 格
+        assert_eq!(
+            s.team_code(&["DA_Zac19", "DA_Vayne19", "DA_Gnar19", "DA_Olaf19"]).unwrap(),
+            format!("02402447437442{}TFTSet19", "000".repeat(6))
+        );
+        // 有英雄沒有代碼 → None（改用 API 的代碼）
+        assert!(s.team_code(&["DA_Gnar19", "DA_Unknown19"]).is_none());
+        assert!(s.team_code(&[]).is_none());
+    }
+}
+

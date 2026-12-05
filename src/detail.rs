@@ -49,10 +49,14 @@ pub fn comp_detail(app: &mut App, ctx: &egui::Context) {
                 for (i, label) in ["總覽", "變化陣容", "羈絆", "頂尖玩家"].iter().enumerate() {
                     ui.selectable_value(tab, i as u8, RichText::new(*label).size(15.0));
                 }
-                if !d.code.is_empty() {
+                // 用畫面上的核心＋彈性產生代碼；有英雄沒有代碼時退回 tactics.tools 給的代碼
+                let shown: Vec<&str> = sorted_units(st, &d.core).into_iter().chain(sorted_units(st, &d.flex)).collect();
+                let code = st.team_code(&shown).unwrap_or_else(|| d.code.clone());
+                if !code.is_empty() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("複製陣容代碼").on_hover_text("貼到遊戲內的陣容規劃器").clicked() {
-                            ui.ctx().copy_text(d.code.clone());
+                        let tip = "核心＋彈性英雄的站位，貼到遊戲內的陣容規劃器";
+                        if ui.button("複製陣容代碼").on_hover_text(tip).clicked() {
+                            ui.ctx().copy_text(code);
                         }
                     });
                 }
@@ -73,6 +77,13 @@ pub fn comp_detail(app: &mut App, ctx: &egui::Context) {
 
 // ---------- 小元件 ----------
 
+/// 英雄依費用排序（同費用維持原順序），和畫面上顯示的順序一樣
+fn sorted_units<'a>(st: &Statics, list: &'a [(String, f32)]) -> Vec<&'a str> {
+    let mut v: Vec<&str> = list.iter().map(|(u, _)| u.as_str()).collect();
+    v.sort_by_key(|u| st.cost(u));
+    v
+}
+
 pub(crate) fn section(ui: &mut Ui, title: &str) {
     ui.add_space(10.0);
     ui.label(RichText::new(title).size(17.0).strong());
@@ -89,11 +100,18 @@ pub(crate) fn stars(n: u8) -> RichText {
 }
 
 /// 英雄卡：星級 / 頭像 / 推薦裝備。
-fn unit_card(ui: &mut Ui, icons: &mut IconStore, st: &Statics, id: &str, star: u8, items: &[String], share: f32) {
+fn unit_card(ui: &mut Ui, icons: &mut IconStore, st: &Statics, id: &str, star: Option<(u8, bool)>, items: &[String], share: f32) {
     ui.vertical(|ui| {
         ui.set_width(50.0);
         ui.spacing_mut().item_spacing.y = 1.0;
-        ui.label(if star >= 2 { stars(star) } else { RichText::new(" ").size(11.0) });
+        // 金色星星＝優先追三星；銀色＝可以追
+        ui.label(match star {
+            Some((n, golden)) => {
+                let c = if golden { Color32::from_rgb(240, 200, 60) } else { Color32::from_rgb(200, 210, 220) };
+                RichText::new("★".repeat(n as usize)).color(c).size(11.0)
+            }
+            None => RichText::new(" ").size(11.0),
+        });
         unit_icon_tip(ui, icons, st, id, 48.0, format!("{}（出現率 {:.0}%）", st.name(id), share * 100.0));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
@@ -136,15 +154,16 @@ fn overview(ui: &mut Ui, icons: &mut IconStore, st: &Statics, c: &CompRow) {
     let items_of =
         |u: &str| d.unit_items.iter().find(|(id, _)| id == u).map(|(_, v)| v.as_slice()).unwrap_or(&[]);
 
-    // 核心、彈性各一排；英雄多時自動換行（不用直向分隔線，避免它把下方內容擠出視窗）
+    // 核心、彈性各一排（依費用排序）；英雄多時自動換行（不用直向分隔線，避免它把下方內容擠出視窗）
     for (label, list) in [("核心", &d.core), ("彈性", &d.flex)] {
         if list.is_empty() {
             continue;
         }
         ui.weak(label);
         ui.horizontal_wrapped(|ui| {
-            for (u, star, share) in list.iter() {
-                unit_card(ui, icons, st, u, *star, items_of(u), *share);
+            for u in sorted_units(st, list) {
+                let share = list.iter().find(|x| x.0 == u).map(|x| x.1).unwrap_or(0.0);
+                unit_card(ui, icons, st, u, d.star_of(u, st.cost(u)), items_of(u), share);
             }
         });
         ui.add_space(4.0);
