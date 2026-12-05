@@ -1,6 +1,7 @@
 ﻿#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod board;
 mod cache;
 mod data;
 mod detail;
@@ -9,6 +10,7 @@ mod entity;
 mod model;
 mod net;
 mod search;
+mod smeech;
 mod ui;
 
 use eframe::egui;

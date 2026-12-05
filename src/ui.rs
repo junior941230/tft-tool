@@ -14,7 +14,7 @@ pub fn top_bar(app: &mut App, ctx: &egui::Context) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             for (tab, label) in
-                [(Tab::Comps, "熱門陣容"), (Tab::Units, "英雄"), (Tab::Items, "裝備"), (Tab::Traits, "羈絆")]
+                [(Tab::Comps, "熱門陣容"), (Tab::Units, "英雄"), (Tab::Items, "裝備"), (Tab::Traits, "羈絆"), (Tab::Board, "棋盤")]
             {
                 let text = RichText::new(label).size(16.0);
                 ui.selectable_value(&mut app.tab, tab, text);
@@ -104,7 +104,10 @@ fn ago(ts: u64) -> String {
 // ---------- 主畫面 ----------
 
 pub fn central(app: &mut App, ui: &mut Ui) {
-    toolbar(app, ui);
+    // 棋盤分頁的搜尋和費用篩選放在右邊英雄池上方
+    if app.tab != Tab::Board {
+        toolbar(app, ui);
+    }
     ui.add_space(4.0);
     let id = app.tab as usize;
     ui.push_id(id, |ui| match app.tab {
@@ -112,6 +115,7 @@ pub fn central(app: &mut App, ui: &mut Ui) {
         Tab::Units => units_tab(app, ui),
         Tab::Items => items_tab(app, ui),
         Tab::Traits => traits_tab(app, ui),
+        Tab::Board => crate::board::board_tab(app, ui),
     });
 }
 
@@ -594,6 +598,12 @@ fn traits_tab(app: &mut App, ui: &mut Ui) {
 /// 畫一個圖示；尚未載入時畫佔位方塊（不阻塞）。
 pub(crate) fn icon(ui: &mut Ui, icons: &mut IconStore, url: Option<&str>, size: f32, border: Option<Color32>) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
+    paint_icon(ui, icons, rect, url, border);
+    resp
+}
+
+/// 在指定位置畫圖示（有外框時外框是圓角色塊）
+pub(crate) fn paint_icon(ui: &Ui, icons: &mut IconStore, rect: egui::Rect, url: Option<&str>, border: Option<Color32>) {
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let inner = match border {
@@ -613,7 +623,6 @@ pub(crate) fn icon(ui: &mut Ui, icons: &mut IconStore, url: Option<&str>, size: 
             }
         }
     }
-    resp
 }
 
 pub(crate) fn unit_icon(ui: &mut Ui, icons: &mut IconStore, st: &Statics, id: &str, size: f32) {

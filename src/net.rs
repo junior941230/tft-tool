@@ -14,7 +14,8 @@ pub const KNOWN_PATCHES: [u32; 12] =
 const STATICS_URL: &str = "https://raw.communitydragon.org/latest/cdragon/tft/zh_tw.json";
 /// 靜態資料（中文名稱）多久重抓一次
 pub const STATICS_MAX_AGE: u64 = 12 * 3600;
-pub const ICON_SIZE: u32 = 64;
+/// 圖示快取的最大邊長（棋盤上的英雄格子比較大，64 會糊）
+pub const ICON_SIZE: u32 = 128;
 
 pub enum Msg {
     Stats(Filter, Result<StatsData, String>, Duration),
@@ -184,6 +185,16 @@ pub fn fetch_statics(tx: Sender<Msg>, ctx: egui::Context) {
                 // 英雄的陣容規劃器代碼（複製陣容代碼用）
                 if let Ok(js) = get(&format!("https://ap.tft.tools/static/s{set}/data.js")) {
                     data::apply_unit_codes(st, &String::from_utf8_lossy(&js));
+                }
+                // 新賽季英雄的羈絆（Community Dragon 還沒更新時才需要）
+                let missing = st.map.iter().any(|(k, e)| e.cost > 0 && e.traits.is_empty() && data::set_of(k) == Some(set));
+                if missing {
+                    let url = get("https://tactics.tools/")
+                        .ok()
+                        .and_then(|h| data::app_chunk_url(&String::from_utf8_lossy(&h)));
+                    if let Some(js) = url.and_then(|u| get(&u).ok()) {
+                        data::apply_unit_traits(st, &String::from_utf8_lossy(&js));
+                    }
                 }
             }
         }

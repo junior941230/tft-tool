@@ -259,6 +259,8 @@ pub struct EntityDetail {
 pub struct Statics {
     pub fetched_at: u64,
     pub map: std::collections::HashMap<String, StaticEntry>,
+    /// 需要達成條件才會出現的英雄（id 小寫）
+    pub unlockable: std::collections::HashSet<String>,
 }
 
 impl Statics {
@@ -307,6 +309,57 @@ impl Statics {
     pub fn entry(&self, id: &str) -> Option<&StaticEntry> {
         self.map.get(id)
     }
+
+    pub fn is_unlockable(&self, id: &str) -> bool {
+        self.unlockable.contains(&id.to_ascii_lowercase())
+    }
+
+    /// 英雄的羈絆 id。Community Dragon 存的是中文名稱，新賽季（tactics.tools）存的是 id，這裡統一成 id。
+    pub fn unit_traits(&self, unit: &str) -> Vec<String> {
+        let Some(e) = self.map.get(unit) else { return Vec::new() };
+        let set = crate::data::set_of(unit);
+        e.traits
+            .iter()
+            .filter_map(|t| {
+                if self.map.contains_key(t) {
+                    return Some(t.clone());
+                }
+                // 用中文名稱找同賽季的羈絆
+                let mut found: Option<&String> = None;
+                for (k, v) in &self.map {
+                    if v.name == *t && !v.tiers.is_empty() && v.cost == 0 && !k.contains("Emblem") {
+                        if crate::data::set_of(k) == set {
+                            return Some(k.clone());
+                        }
+                        found.get_or_insert(k);
+                    }
+                }
+                found.cloned()
+            })
+            .collect()
+    }
+
+    /// 徽章（轉職）給的羈絆 id：先用英文名稱「XXX Emblem」對羈絆英文名稱，
+    /// 再用 id 去掉 Emblem／Item 後比對（`DA_Oceansong19_Emblem` → `DA_OceanSong19`）。
+    pub fn emblem_trait(&self, item: &str) -> Option<String> {
+        if item_cat(item) != ItemCat::Emblem {
+            return None;
+        }
+        // 新賽季的裝備和羈絆都可能有 tiers（從說明解析），用 id 排除徽章本身
+        let is_trait = |k: &str, e: &StaticEntry| !e.tiers.is_empty() && e.cost == 0 && e.parts.is_empty() && !k.contains("Emblem");
+        let set = crate::data::set_of(item);
+        let same_set = |k: &str| set.is_none() || crate::data::set_of(k) == set;
+        let en = self.map.get(item).map(|e| e.en.as_str()).unwrap_or("");
+        if let Some(name) = en.strip_suffix(" Emblem") {
+            let hit = self.map.iter().find(|(k, e)| is_trait(k, e) && same_set(k) && e.en.eq_ignore_ascii_case(name));
+            if let Some((k, _)) = hit {
+                return Some(k.clone());
+            }
+        }
+        let norm = |s: &str| s.to_ascii_lowercase().replace("emblem", "").replace("item", "").replace('_', "");
+        let want = norm(item);
+        self.map.iter().find(|(k, e)| is_trait(k, e) && norm(k) == want).map(|(k, _)| k.clone())
+    }
     /// 羈絆階段 → 人數（找不到時回傳 None）
     pub fn trait_units(&self, id: &str, tier: u8) -> Option<u8> {
         let e = self.map.get(id)?;
@@ -351,4 +404,6 @@ mod team_code_tests {
         assert!(s.team_code(&[]).is_none());
     }
 }
+
+
 

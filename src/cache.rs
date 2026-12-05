@@ -11,7 +11,9 @@ pub fn dir() -> &'static PathBuf {
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         let d = base.join("tft-tool");
-        let _ = std::fs::create_dir_all(d.join("icons"));
+        let _ = std::fs::create_dir_all(d.join("icons128"));
+        // 舊版存的 64px 圖示
+        let _ = std::fs::remove_dir_all(d.join("icons"));
         d
     })
 }
@@ -45,6 +47,7 @@ pub fn entity_key(k: &crate::model::EntityKey) -> String {
     format!("{kind}_{}_{}_{}_{}.bin", f.game_type, f.rank_group, f.patch, k.id)
 }
 
+/// 資料夾名稱帶尺寸：改 ICON_SIZE 時換資料夾，舊的小圖不會被讀到
 pub fn icon_path(url: &str) -> PathBuf {
     // FNV-1a 雜湊當檔名
     let mut h: u64 = 0xcbf29ce484222325;
@@ -52,5 +55,5 @@ pub fn icon_path(url: &str) -> PathBuf {
         h ^= b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
-    dir().join("icons").join(format!("{h:016x}.png"))
+    dir().join("icons128").join(format!("{h:016x}.png"))
 }

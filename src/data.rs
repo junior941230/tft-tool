@@ -491,11 +491,14 @@ pub fn apply_english(st: &mut Statics, js: &str) {
     }
 }
 
-/// tactics.tools 的 data.js（`window.dataNN=JSON.parse(`...`)`）：取出英雄的陣容規劃器代碼
+/// tactics.tools 的 data.js（`window.dataNN=JSON.parse(`...`)`）：取出英雄的陣容規劃器代碼和需要解鎖的英雄
 pub fn apply_unit_codes(st: &mut Statics, js: &str) {
     let (Some(a), Some(b)) = (js.find("JSON.parse(`"), js.rfind("`)")) else { return };
     let Some(body) = js.get(a + "JSON.parse(`".len()..b) else { return };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return };
+    if let Some(un) = v.get("unlocks").and_then(|u| u.as_object()) {
+        st.unlockable.extend(un.keys().map(|k| k.to_ascii_lowercase()));
+    }
     let Some(units) = v.get("units").and_then(|u| u.as_object()) else { return };
     let lower: HashMap<String, String> = st.map.keys().map(|k| (k.to_ascii_lowercase(), k.clone())).collect();
     for (id, u) in units {
@@ -509,6 +512,45 @@ pub fn apply_unit_codes(st: &mut Statics, js: &str) {
             e.code = code.to_string();
         }
     }
+}
+
+/// tactics.tools 網站的 _app-*.js 裡有每隻英雄的羈絆：
+/// `DA_Elise19:{tier:1,traits:[["DA_IonicSpark19","DA_Frontman19"]],...}`。
+/// 只補還沒有羈絆的英雄（新賽季 Community Dragon 還沒更新時），存的是羈絆 id。
+pub fn apply_unit_traits(st: &mut Statics, js: &str) {
+    let pat = ":{tier:";
+    let mut from = 0;
+    while let Some(off) = js[from..].find(pat) {
+        let at = from + off;
+        from = at + pat.len();
+        // 往回取出 key（可能有引號）
+        let head = js[..at].trim_end_matches('"');
+        let start = head.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
+        let id = &head[start..];
+        if !id.starts_with("DA_") && !id.starts_with("TFT") {
+            continue;
+        }
+        let body = &js[from..];
+        let end = body.find('}').unwrap_or(body.len());
+        let Some(t0) = body[..end].find("traits:[[") else { continue };
+        let list = &body[t0 + "traits:[[".len()..end];
+        let Some(close) = list.find(']') else { continue };
+        let traits: Vec<String> =
+            list[..close].split(',').map(|s| s.trim().trim_matches('"').to_string()).filter(|s| !s.is_empty()).collect();
+        // id 大小寫可能不同（DA_KaiSa19／DA_Kaisa19），兩個都補
+        for (k, e) in st.map.iter_mut() {
+            if k.eq_ignore_ascii_case(id) && e.traits.is_empty() {
+                e.traits = traits.clone();
+            }
+        }
+    }
+}
+
+/// 從 tactics.tools 首頁找出 _app-*.js 的網址
+pub fn app_chunk_url(html: &str) -> Option<String> {
+    let i = html.find("/_next/static/chunks/pages/_app-")?;
+    let end = i + html[i..].find(".js")? + 3;
+    Some(format!("https://tactics.tools{}", &html[i..end]))
 }
 
 /// 從羈絆說明取出各階段人數：「(2)」「(3<img…」「<row>3)」等寫法，只保留遞增的部分
@@ -613,7 +655,7 @@ pub fn parse_statics(bytes: &[u8]) -> Result<Statics, String> {
             map.insert(id, StaticEntry { name, icon, tiers, ..Default::default() });
         }
     }
-    Ok(Statics { fetched_at: now_secs(), map })
+    Ok(Statics { fetched_at: now_secs(), map, ..Default::default() })
 }
 
 // ---------- 英雄／裝備詳細資料（stats2/unit、stats2/item） ----------

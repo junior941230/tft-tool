@@ -12,6 +12,7 @@ pub enum Tab {
     Units,
     Items,
     Traits,
+    Board,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,7 +54,7 @@ pub struct Timings {
 
 pub struct UiState {
     /// 每個頁籤各自的搜尋字串
-    pub search: [String; 4],
+    pub search: [String; 5],
     pub cost: Option<u8>,
     pub item_cat: Option<ItemCat>,
     /// 每個頁籤的 (排序欄位, 是否遞增)
@@ -97,6 +98,8 @@ pub struct App {
     pub offline: bool,
     pub icons: IconStore,
     pub ui: UiState,
+    pub board: crate::board::Board,
+    pub board_ui: crate::board::BoardUi,
     pub timings: Timings,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -121,6 +124,7 @@ impl App {
             Some("units") => Tab::Units,
             Some("items") => Tab::Items,
             Some("traits") => Tab::Traits,
+            Some("board") => Tab::Board,
             _ => Tab::Comps,
         };
         let mut app = Self {
@@ -152,6 +156,8 @@ impl App {
                 unit_tab: arg_value("tab=").and_then(|t| t.parse().ok()).unwrap_or(0),
                 item_tab: arg_value("tab=").and_then(|t| t.parse().ok()).unwrap_or(0),
             },
+            board: cache::load("board.bin").unwrap_or_default(),
+            board_ui: Default::default(),
             timings: Timings::default(),
             tx,
             rx,
@@ -239,7 +245,9 @@ impl App {
             return;
         }
         let Some(stats) = self.stats.get(&self.filter) else { return };
-        if stats.units.iter().any(|u| self.statics.entry(&u.id).is_none()) {
+        // 缺英雄，或英雄沒有羈絆（棋盤要算羈絆）→ 重抓一次
+        let missing = |id: &str| self.statics.entry(id).is_none_or(|e| e.cost > 0 && e.traits.is_empty());
+        if stats.units.iter().any(|u| missing(&u.id)) {
             self.statics_retried = true;
             self.statics_pending = true;
             net::fetch_statics(self.tx.clone(), self.ctx.clone());
@@ -342,7 +350,9 @@ impl App {
                     }
                 }
                 Msg::Icon(url, img) => {
-                    let tex = img.map(|i| self.ctx.load_texture(&url, i, egui::TextureOptions::LINEAR));
+                    // 圖示常縮小顯示（128 → 22~50），用 mipmap 避免鋸齒
+                    let opt = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+                    let tex = img.map(|i| self.ctx.load_texture(&url, i, opt));
                     self.icons.map.insert(url, tex);
                 }
             }
