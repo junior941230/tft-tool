@@ -3,6 +3,7 @@
 use crate::app::{App, IconStore};
 use crate::model::*;
 use crate::smeech::{Params, Solution};
+use crate::trainer::{Trainer, SLOTS};
 use crate::ui::{cost_color, paint_icon, tier_color};
 use eframe::egui::{self, pos2, vec2, Color32, Pos2, RichText, Sense, Shape, Stroke, Ui};
 use serde::{Deserialize, Serialize};
@@ -67,6 +68,34 @@ pub struct BoardUi {
     smeech_job: Option<(Board, std::thread::JoinHandle<Vec<Solution>>)>,
     /// 計算結果：(計算時的棋盤, 解法)
     smeech_result: Option<(Board, Vec<Solution>)>,
+    /// 斯米奇訓練中：進入訓練前的棋盤（結束時還原）
+    saved_board: Option<Board>,
+    trainer: Option<Trainer>,
+    trainer_job: Option<std::thread::JoinHandle<Option<(Board, Trainer)>>>,
+    /// 困難：只給 5 隻（簡單給 6 隻）
+    trainer_hard: bool,
+    trainer_cleared: u32,
+    trainer_failed: bool,
+}
+
+impl BoardUi {
+    fn training(&self) -> bool {
+        self.saved_board.is_some()
+    }
+    /// 訓練題目給的牌不能動
+    fn locked(&self, i: usize) -> bool {
+        self.trainer.as_ref().is_some_and(|t| t.locked.contains(&i))
+    }
+    fn start_puzzle(&mut self, ctx: &egui::Context, st: &Statics, pool: &[String]) {
+        let (st, pool, ctx) = (st.clone(), pool.to_vec(), ctx.clone());
+        let given = if self.trainer_hard { 5 } else { 6 };
+        self.trainer_failed = false;
+        self.trainer_job = Some(std::thread::spawn(move || {
+            let r = crate::trainer::new_puzzle(&st, &pool, given);
+            ctx.request_repaint();
+            r
+        }));
+    }
 }
 
 /// 拖曳中的東西
@@ -187,6 +216,18 @@ pub fn board_tab(app: &mut App, ui: &mut Ui) {
     items.sort_by(|a, b| b.1.cmp(&a.1));
     let items: Vec<String> = items.into_iter().map(|(id, _)| id).collect();
 
+    // 訓練中：英雄池只放商店會出現的英雄，而且不重複放場上已經有的
+    let training = bs.training();
+    let on_board: HashSet<String> = board.units().map(|u| u.id.clone()).collect();
+    let eligible: Vec<String> = if training { crate::trainer::puzzle_pool(st, &all) } else { all.clone() };
+    let view: Vec<String> = if training { eligible.iter().filter(|u| !on_board.contains(*u)).cloned().collect() } else { all.clone() };
+    let emblems: Vec<String> = if training {
+        Vec::new()
+    } else {
+        app.stats.get(&app.filter).map(|d| d.items.iter().filter(|i| item_cat(&i.id) == ItemCat::Emblem).map(|i| i.id.clone()).collect()).unwrap_or_default()
+    };
+    let tip = TipCtx { pool: eligible, on_board, emblems };
+
     let traits = count_traits(st, board);
     let mut hovered_trait: Option<String> = None;
     let mut board_rect = egui::Rect::NOTHING;
@@ -203,7 +244,7 @@ pub fn board_tab(app: &mut App, ui: &mut Ui) {
                     ui.weak("放上英雄後會在這裡統計羈絆");
                 }
                 for t in &traits {
-                    if trait_row(ui, icons, st, t) {
+                    if trait_row(ui, icons, st, t, &tip) {
                         hovered_trait = Some(t.id.clone());
                     }
                 }
@@ -225,8 +266,13 @@ pub fn board_tab(app: &mut App, ui: &mut Ui) {
                 let gold: u32 = board.units().map(|u| st.cost(&u.id) as u32).sum();
                 ui.label(format!("棋子 {n} 隻 · 費用合計 {gold}"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(n > 0, egui::Button::new("清空棋盤")).clicked() {
-                        *board = Board::default();
+                    let label = if bs.training() { "重來" } else { "清空棋盤" };
+                    if ui.add_enabled(n > 0, egui::Button::new(label)).clicked() {
+                        for i in 0..board.cells.len() {
+                            if !bs.locked(i) {
+                                board.cells[i] = None;
+                            }
+                        }
                         bs.sel = None;
                     }
                     let ids: Vec<&str> = board.units().map(|u| u.id.as_str()).collect();
@@ -243,9 +289,13 @@ pub fn board_tab(app: &mut App, ui: &mut Ui) {
             });
             ui.separator();
             egui::ScrollArea::vertical().id_salt("board_editor").show(ui, |ui| {
-                smeech_panel(ui, icons, st, board, bs, &all);
-                ui.separator();
-                editor(ui, icons, st, board, bs, &items);
+                if bs.training() {
+                    trainer_panel(ui, icons, st, board, bs, &all);
+                } else {
+                    smeech_panel(ui, icons, st, board, bs, &all);
+                    ui.separator();
+                    editor(ui, icons, st, board, bs, &items);
+                }
             });
         });
         ui.separator();
@@ -277,11 +327,12 @@ pub fn board_tab(app: &mut App, ui: &mut Ui) {
             egui::ScrollArea::vertical().id_salt("board_pool").show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    for id in all.iter().filter(|id| cost.is_none_or(|c| st.cost(id) == c) && crate::search::matches_id(&q, st, id)) {
+                    for id in view.iter().filter(|id| cost.is_none_or(|c| st.cost(id) == c) && crate::search::matches_id(&q, st, id)) {
                         let r = drag_icon(ui, icons, st.icon(id), 50.0, Some(cost_color(st.cost(id))));
                         r.dnd_set_drag_payload(Drag::Pool(id.clone()));
                         let r = r.on_hover_text(format!("{}\n點一下放到棋盤，或拖曳到指定格子", unit_tip(st, id)));
-                        if r.clicked() {
+                        let full = bs.training() && board.units().count() >= SLOTS;
+                        if r.clicked() && !full {
                             let target = bs.sel.filter(|&i| board.cells[i].is_none()).or_else(|| board.first_empty());
                             if let Some(i) = target {
                                 board.place(i, id);
@@ -322,7 +373,7 @@ pub fn board_tab(app: &mut App, ui: &mut Ui) {
         }
     }
 
-    if app.board != before {
+    if app.board != before && !app.board_ui.training() {
         crate::cache::save("board.bin", &app.board);
     }
 }
@@ -377,6 +428,16 @@ fn smeech_panel(ui: &mut Ui, icons: &mut IconStore, st: &Statics, board: &mut Bo
                 ui.spinner();
             }
         });
+        ui.horizontal(|ui| {
+            ui.weak("想練習湊羈絆？");
+            if ui.button("斯米奇訓練").on_hover_text("隨機給 5～6 隻牌，補到 9 隻以內湊出 9 個非獨特羈絆就過關").clicked() {
+                bs.saved_board = Some(board.clone());
+                *board = Board::default();
+                bs.sel = None;
+                bs.trainer = None;
+                bs.start_puzzle(ui.ctx(), st, pool);
+            }
+        });
 
         let Some((_, sols)) = &bs.smeech_result else { return };
         if sols.is_empty() {
@@ -425,8 +486,123 @@ fn smeech_panel(ui: &mut Ui, icons: &mut IconStore, st: &Statics, board: &mut Bo
     });
 }
 
-/// 羈絆列；回傳滑鼠是否在這一列上
-fn trait_row(ui: &mut Ui, icons: &mut IconStore, st: &Statics, t: &TraitCount) -> bool {
+/// 斯米奇訓練：題目、計時、提示、解答
+fn trainer_panel(ui: &mut Ui, icons: &mut IconStore, st: &Statics, board: &mut Board, bs: &mut BoardUi, pool: &[String]) {
+    use crate::smeech::GOAL;
+    // 出題完成
+    if bs.trainer_job.as_ref().is_some_and(|h| h.is_finished()) {
+        if let Some(h) = bs.trainer_job.take() {
+            match h.join().ok().flatten() {
+                Some((b, t)) => {
+                    *board = b;
+                    bs.trainer = Some(t);
+                    bs.sel = None;
+                }
+                None => bs.trainer_failed = true,
+            }
+        }
+    }
+
+    let now = crate::smeech::active_count(st, board);
+    let n = board.units().count();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("斯米奇訓練").strong().size(16.0));
+        let txt = RichText::new(format!("非獨特羈絆 {now} / {GOAL} · 棋子 {n} / {SLOTS}")).strong();
+        ui.label(if now >= GOAL { txt.color(Color32::from_rgb(90, 200, 120)) } else { txt });
+    });
+    ui.weak("題目給的牌（🔒）不能移除。從右邊補英雄，場上最多 9 隻，湊到 9 個非獨特羈絆就過關。");
+    ui.add_space(4.0);
+
+    let mut next = false;
+    let mut quit = false;
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut bs.trainer_hard, false, "簡單（給 6 隻）");
+        ui.selectable_value(&mut bs.trainer_hard, true, "困難（給 5 隻）");
+        ui.add_space(8.0);
+        let busy = bs.trainer_job.is_some();
+        let solved = bs.trainer.as_ref().is_some_and(|t| t.finished.is_some());
+        if ui.add_enabled(!busy, egui::Button::new(if solved { "下一題" } else { "換一題" })).clicked() {
+            next = true;
+        }
+        if ui.button("結束訓練").on_hover_text("回到原本的棋盤").clicked() {
+            quit = true;
+        }
+        if bs.trainer_cleared > 0 {
+            ui.label(format!("已過關 {} 題", bs.trainer_cleared));
+        }
+    });
+
+    if bs.trainer_job.is_some() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("出題中…");
+        });
+    } else if bs.trainer_failed {
+        ui.colored_label(Color32::from_rgb(230, 160, 60), "出題失敗：英雄資料還沒載入完成，稍等一下再按「換一題」。");
+    }
+
+    if let Some(t) = &mut bs.trainer {
+        ui.add_space(6.0);
+        if t.finished.is_none() && now >= GOAL && n <= SLOTS {
+            t.finished = Some(t.started.elapsed());
+            bs.trainer_cleared += 1;
+        }
+        match t.finished {
+            Some(d) => {
+                ui.label(
+                    RichText::new(format!("過關！用時 {} 秒", d.as_secs()))
+                        .size(22.0)
+                        .strong()
+                        .color(Color32::from_rgb(90, 200, 120)),
+                );
+            }
+            None => {
+                ui.label(format!("用時 {} 秒", t.started.elapsed().as_secs()));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let more = t.hints < t.answer.len() && !t.show_answer;
+            if ui.add_enabled(more, egui::Button::new("提示")).on_hover_text("顯示解答中的一隻英雄").clicked() {
+                t.hints += 1;
+            }
+            let label = if t.show_answer { "隱藏解答" } else { "看解答" };
+            if ui.button(label).clicked() {
+                t.show_answer = !t.show_answer;
+            }
+        });
+        let shown = if t.show_answer { t.answer.len() } else { t.hints };
+        if shown > 0 {
+            ui.horizontal(|ui| {
+                ui.label(if t.show_answer { "其中一種解法：補上" } else { "試試看：" });
+                for id in t.answer.iter().take(shown) {
+                    crate::ui::icon(ui, icons, st.icon(id), 34.0, Some(cost_color(st.cost(id)))).on_hover_text(unit_tip(st, id));
+                }
+            });
+        }
+    }
+
+    if next {
+        for i in 0..board.cells.len() {
+            board.cells[i] = None;
+        }
+        bs.trainer = None;
+        bs.start_puzzle(ui.ctx(), st, pool);
+    }
+    if quit {
+        if let Some(b) = bs.saved_board.take() {
+            *board = b;
+        }
+        bs.trainer = None;
+        bs.trainer_job = None;
+        bs.trainer_failed = false;
+        bs.sel = None;
+    }
+}
+
+/// 羈絆列；回傳滑鼠是否在這一列上。滑鼠移上去會列出有這個羈絆的所有英雄
+fn trait_row(ui: &mut Ui, icons: &mut IconStore, st: &Statics, t: &TraitCount, tip: &TipCtx) -> bool {
     let style = t.style();
     let r = ui.horizontal(|ui| {
         let border = if style == 0 { Color32::from_gray(70) } else { tier_color(style) };
@@ -454,7 +630,47 @@ fn trait_row(ui: &mut Ui, icons: &mut IconStore, st: &Statics, t: &TraitCount) -
         });
     });
     ui.add_space(2.0);
-    ui.rect_contains_pointer(r.response.rect)
+    let rect = r.response.rect;
+    let inside = ui.rect_contains_pointer(rect);
+    // 在子元件之後登記，才會在最上層接到滑鼠
+    let hover = ui.interact(rect, ui.id().with(("trait_tip", &t.id)), Sense::hover());
+    hover.on_hover_ui(|ui| trait_tip(ui, icons, st, &t.id, tip));
+    inside
+}
+
+/// 羈絆提示需要的資料
+struct TipCtx {
+    /// 可以選的英雄（訓練中只有商店會出現的）
+    pool: Vec<String>,
+    on_board: HashSet<String>,
+    /// 徽章（訓練中不顯示）
+    emblems: Vec<String>,
+}
+
+fn trait_tip(ui: &mut Ui, icons: &mut IconStore, st: &Statics, trait_id: &str, tip: &TipCtx) {
+    ui.label(RichText::new(st.name(trait_id)).strong().size(15.0));
+    let mut units: Vec<&String> = tip.pool.iter().chain(tip.on_board.iter()).filter(|u| st.unit_traits(u).iter().any(|t| t == trait_id)).collect();
+    units.sort_by(|a, b| st.cost(a).cmp(&st.cost(b)).then_with(|| st.name(a).cmp(st.name(b))));
+    units.dedup();
+    let green = Color32::from_rgb(90, 200, 120);
+    for u in units {
+        ui.horizontal(|ui| {
+            crate::ui::icon(ui, icons, st.icon(u), 26.0, Some(cost_color(st.cost(u))));
+            let name = RichText::new(format!("{}　{} 費", st.name(u), st.cost(u)));
+            if tip.on_board.contains(u) {
+                ui.label(name.strong().color(green));
+                ui.label(RichText::new("場上").small().color(green));
+            } else {
+                ui.label(name);
+            }
+        });
+    }
+    for it in tip.emblems.iter().filter(|it| st.emblem_trait(it).as_deref() == Some(trait_id)) {
+        ui.horizontal(|ui| {
+            crate::ui::icon(ui, icons, st.icon(it), 26.0, None);
+            ui.label(st.name(it));
+        });
+    }
 }
 
 fn hex_points(c: Pos2, rad: f32) -> Vec<Pos2> {
@@ -513,7 +729,7 @@ fn board_canvas(
     // 互動
     if resp.drag_started() {
         let origin = ui.input(|i| i.pointer.press_origin()).and_then(cell_at);
-        if let Some(i) = origin.filter(|&i| board.cells[i].is_some()) {
+        if let Some(i) = origin.filter(|&i| board.cells[i].is_some() && !bs.locked(i)) {
             egui::DragAndDrop::set_payload(ctx, Drag::Cell(i));
         }
     }
@@ -521,7 +737,7 @@ fn board_canvas(
         bs.sel = hover.filter(|&i| board.cells[i].is_some());
     }
     if resp.secondary_clicked() {
-        if let Some(i) = hover {
+        if let Some(i) = hover.filter(|&i| !bs.locked(i)) {
             board.cells[i] = None;
             if bs.sel == Some(i) {
                 bs.sel = None;
@@ -529,8 +745,12 @@ fn board_canvas(
         }
     }
     if let Some(p) = resp.dnd_release_payload::<Drag>() {
-        if let Some(i) = hover {
+        // 訓練中：題目的牌不能被蓋掉，場上最多 9 隻，不能裝備
+        let full = bs.training() && board.units().count() >= SLOTS && hover.is_some_and(|i| board.cells[i].is_none());
+        if let Some(i) = hover.filter(|&i| !bs.locked(i)) {
             match &*p {
+                Drag::Pool(_) if full => {}
+                Drag::Item(_) if bs.training() => {}
                 Drag::Pool(id) => {
                     board.place(i, id);
                     bs.sel = Some(i);
@@ -580,6 +800,11 @@ fn board_canvas(
                     pts.push(pts[0]);
                     painter.add(Shape::line(pts, Stroke::new(3.0_f32, col)));
                 }
+                if bs.locked(i) {
+                    let p = c + vec2(r * 0.55, -r * 0.55);
+                    painter.circle_filled(p, r * 0.2, Color32::from_black_alpha(210));
+                    painter.text(p, egui::Align2::CENTER_CENTER, "🔒", egui::FontId::proportional(r * 0.24), Color32::WHITE);
+                }
                 if u.star >= 2 {
                     let stars = "★".repeat(u.star as usize);
                     let col = if u.star == 3 { Color32::from_rgb(240, 200, 60) } else { Color32::from_rgb(200, 210, 220) };
@@ -602,8 +827,15 @@ fn board_canvas(
 
     // 滑鼠提示
     if !dragging {
-        if let Some(u) = hover.and_then(|i| board.cells[i].as_ref()) {
-            let tip = format!("{}\n左鍵：選取並編輯裝備　拖曳：移動　右鍵：移除", unit_tip(st, &u.id));
+        if let Some((i, u)) = hover.and_then(|i| board.cells[i].as_ref().map(|u| (i, u))) {
+            let how = if bs.locked(i) {
+                "題目給的牌（不能移除）"
+            } else if bs.training() {
+                "拖曳：移動　右鍵：移除"
+            } else {
+                "左鍵：選取並編輯裝備　拖曳：移動　右鍵：移除"
+            };
+            let tip = format!("{}\n{how}", unit_tip(st, &u.id));
             resp.on_hover_text_at_pointer(tip);
         }
     }

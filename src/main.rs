@@ -11,6 +11,7 @@ mod model;
 mod net;
 mod search;
 mod smeech;
+mod trainer;
 mod ui;
 
 use eframe::egui;
@@ -33,6 +34,8 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             dpi::install(cc);
             install_fonts(&cc.egui_ctx);
+            // 滑鼠提示幾乎立刻出現（預設要停 0.5 秒）
+            cc.egui_ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.05);
             Ok(Box::new(app::App::new(cc, t0)))
         }),
     )
