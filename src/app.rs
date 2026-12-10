@@ -13,6 +13,7 @@ pub enum Tab {
     Items,
     Traits,
     Board,
+    Ask,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -54,7 +55,7 @@ pub struct Timings {
 
 pub struct UiState {
     /// 每個頁籤各自的搜尋字串
-    pub search: [String; 5],
+    pub search: [String; 6],
     pub cost: Option<u8>,
     pub item_cat: Option<ItemCat>,
     /// 每個頁籤的 (排序欄位, 是否遞增)
@@ -100,6 +101,7 @@ pub struct App {
     pub ui: UiState,
     pub board: crate::board::Board,
     pub board_ui: crate::board::BoardUi,
+    pub ask: crate::ask::AskState,
     pub timings: Timings,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -125,6 +127,7 @@ impl App {
             Some("items") => Tab::Items,
             Some("traits") => Tab::Traits,
             Some("board") => Tab::Board,
+            Some("ask") => Tab::Ask,
             _ => Tab::Comps,
         };
         let mut app = Self {
@@ -158,6 +161,7 @@ impl App {
             },
             board: cache::load("board.bin").unwrap_or_default(),
             board_ui: crate::board::BoardUi::new(),
+            ask: crate::ask::AskState::new(),
             timings: Timings::default(),
             tx,
             rx,
