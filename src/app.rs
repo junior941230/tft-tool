@@ -101,6 +101,8 @@ pub struct App {
     pub ui: UiState,
     pub board: crate::board::Board,
     pub board_ui: crate::board::BoardUi,
+    /// 使用者手動選了舊版本（不要自動跳到最新版）
+    pub patch_pinned: bool,
     pub ask: crate::ask::AskState,
     pub timings: Timings,
     tx: Sender<Msg>,
@@ -116,9 +118,14 @@ impl App {
         let (tx, rx) = channel();
         let tl = Instant::now();
 
-        let filter: Filter = cache::load("filter.bin").unwrap_or_default();
+        let mut filter: Filter = cache::load("filter.bin").unwrap_or_default();
         let mut patches: Vec<u32> = cache::load("patches.bin").unwrap_or_else(|| net::KNOWN_PATCHES.to_vec());
         merge_patches(&mut patches, &net::KNOWN_PATCHES);
+        // 沒有手動選舊版本 → 跟著最新版本
+        let patch_pinned: bool = cache::load("patch_pin.bin").unwrap_or(false);
+        if !patch_pinned && patches[0] > filter.patch {
+            filter.patch = patches[0];
+        }
         let statics: Statics = cache::load("statics.bin").unwrap_or_default();
 
         // 可用命令列參數直接開到某一頁：tft-tool.exe units|items|traits
@@ -161,6 +168,7 @@ impl App {
             },
             board: cache::load("board.bin").unwrap_or_default(),
             board_ui: crate::board::BoardUi::new(),
+            patch_pinned,
             ask: crate::ask::AskState::new(),
             timings: Timings::default(),
             tx,
@@ -332,10 +340,8 @@ impl App {
                 Msg::NewPatches(ps) => {
                     merge_patches(&mut self.patches, &ps);
                     cache::save("patches.bin", &self.patches);
-                    // 原本停在舊的最新版 → 自動跳到新的最新版
-                    if ps.first().is_some_and(|&p| p > self.filter.patch)
-                        && self.filter.patch == net::KNOWN_PATCHES[0]
-                    {
+                    // 沒有手動選舊版本 → 自動跳到新的最新版
+                    if !self.patch_pinned && self.patches[0] > self.filter.patch {
                         let f = Filter { patch: self.patches[0], ..self.filter };
                         self.set_filter(f);
                     }

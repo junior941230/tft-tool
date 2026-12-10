@@ -118,9 +118,80 @@ pub struct CompDetail {
     pub top_players: Vec<(String, String)>,
     /// 遊戲內陣容規劃器可匯入的代碼
     pub code: String,
+    /// 標籤用：7/8/9 級的 (場數, 名次總和)
+    pub lv789: [(f32, f32); 3],
+    /// 三星英雄出現次數：(英雄, 次數)，多的在前
+    pub three_stars: Vec<(String, f32)>,
+    /// 特性標籤（TAG_*）
+    pub tags: Vec<u8>,
+}
+
+pub const TAG_CONSISTENT: u8 = 0;
+pub const TAG_HIGH_WIN: u8 = 1;
+pub const TAG_EMBLEMS: u8 = 3;
+pub const TAG_ITEMS: u8 = 4;
+
+/// 打法標籤（tactics.tools 的 Level 5/6/7 Reroll、Fast Level 8、Fast Level 8+）
+pub fn style_label(s: u8) -> &'static str {
+    match s {
+        0 => "5 級賭",
+        1 => "6 級賭",
+        2 => "7 級賭",
+        3 => "速 8",
+        _ => "速 8 衝 9",
+    }
+}
+
+pub fn tag_label(t: u8) -> &'static str {
+    match t {
+        TAG_CONSISTENT => "穩定前四",
+        TAG_HIGH_WIN => "吃雞率高",
+        TAG_EMBLEMS => "吃轉職",
+        TAG_ITEMS => "吃裝備",
+        _ => "吃海克斯",
+    }
 }
 
 impl CompDetail {
+    /// 打法，和 tactics.tools 網頁相同的算法：0 5 級賭、1 6 級賭、2 7 級賭、3 速 8、4 速 8 衝 9。
+    /// 1、2、3 費三星的出現量（相對於 7~9 級的場數）夠多就是賭陣；
+    /// 否則看 9 級比 8 級好多少，決定是速 8 還是速 8 衝 9。
+    pub fn play_style(&self, st: &Statics) -> Option<u8> {
+        let [(n7, s7), (n8, s8), (n9, s9)] = self.lv789;
+        let j = n7 + n8 + n9;
+        if j <= 0.0 {
+            return None;
+        }
+        let mut by_cost = [0.0f32; 4];
+        for (u, n) in &self.three_stars {
+            let c = st.cost(u) as usize;
+            if (1..=3).contains(&c) {
+                by_cost[c] += n;
+            }
+        }
+        let (q, w, g) = (by_cost[1] / j, by_cost[2] / j, by_cost[3] / j * 2.0);
+        let p = (s7 + s8 + s9) / j;
+        let r = (s8 / n8 - p) / (1.0 - n8 / j);
+        let z = (s9 / n9 - p) / (1.0 - n9 / j);
+        Some(if w >= 0.75 || q >= 1.0 {
+            if w > q { 1 } else { 0 }
+        } else if g >= 1.0 {
+            2
+        } else if z - r < -5.0 {
+            4
+        } else {
+            3
+        })
+    }
+
+    /// 畫面上的標籤：打法 + 特性，最多 3 個（和網頁相同）
+    pub fn labels(&self, st: &Statics) -> Vec<&'static str> {
+        let mut v: Vec<&'static str> = self.play_style(st).map(style_label).into_iter().collect();
+        v.extend(self.tags.iter().map(|&t| tag_label(t)));
+        v.truncate(3);
+        v
+    }
+
     /// 卡片上要標的星級（和 tactics.tools 相同）：Some((星級, 是否金色＝優先追)）
     pub fn star_of(&self, id: &str, cost: u8) -> Option<(u8, bool)> {
         let (_, s32, s21) = self.star_scores.iter().find(|s| s.0 == id)?;

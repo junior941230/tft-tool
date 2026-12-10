@@ -454,6 +454,7 @@ fn build_context(st: &Statics, f: Filter, stats: Option<&StatsData>, comps: Opti
          ・玩家用注音或拼音輸入，常打出同音、近音的錯字（例如「竭力」其實是「婕莉」、「雷歐納」是「雷歐娜」），也可能用英文名、簡稱或俗稱。名稱對不上時，先找讀音或字形最接近的英雄／羈絆／裝備，直接用最可能的那個回答，開頭簡短註明，例如「（以下以婕莉回答）」。只有好幾個一樣可能時才列出來請玩家選；完全找不到相近的才說資料裡沒有。\n\
          ・回答精簡、先給結論，可以用「・」條列；不要用 Markdown 語法（不要 **、#、表格）。\n\
          ・平均名次 1~8，越低越好；「名次差」是負的代表比平均好。\n\
+         ・陣容標籤（和 tactics.tools 相同）：「5／6／7 級賭」是賭陣（玩家也叫賭狗、賭），分別追 1／2／3 費英雄三星，停在那個等級慢賭（存 50 塊以上，只用多出來的錢刷）；「速 8」是 4-2 或 4-5 衝 8 級找 4 費主力；「速 8 衝 9」是衝 8 之後再上 9 級找 5 費；「吃雞率高」是吃雞率 15% 以上、高風險高報酬；「穩定前四」是前四率 55% 以上；「吃轉職」「吃裝備」是很依賴拿到對的轉職（徽章）或裝備。問賭陣、賭狗時，找標了「級賭」的陣容。\n\
          ・斯米奇：等級 9 時啟動 9 個以上「非獨特」羈絆就會解鎖（獨特羈絆＝只有一隻英雄、只有一個階段的羈絆，不算）。同一隻英雄放兩隻，羈絆只算一次；徽章（轉職）可以多給一個羈絆。\n\n",
     );
     let _ = writeln!(
@@ -538,10 +539,17 @@ fn build_context(st: &Statics, f: Filter, stats: Option<&StatsData>, comps: Opti
                 .take(3)
                 .filter_map(|c| d.unit_items.iter().find(|(u, _)| u == c).map(|(u, its)| format!("{}：{}", st.name(u), names(st, its))))
                 .collect();
+            let labels = d.labels(st);
+            let stars: Vec<String> = d.three_stars.iter().take(3).map(|(u, _)| u.clone()).collect();
+            let stars = match d.play_style(st) {
+                Some(0..=2) if !stars.is_empty() => format!("｜三星目標：{}", names(st, &stars)),
+                _ => String::new(),
+            };
             let _ = writeln!(
                 s,
-                "{}. {}｜核心：{}｜彈性：{}｜主力：{}｜平均名次 {:.2}、前四 {}、吃雞 {}、每場 {:.2} 人使用｜主力裝備：{}",
+                "{}. 【{}】{}｜核心：{}｜彈性：{}｜主力：{}｜平均名次 {:.2}、前四 {}、吃雞 {}、每場 {:.2} 人使用{}｜主力裝備：{}",
                 i + 1,
+                labels.join("、"),
                 tr.join(" "),
                 names(st, &core),
                 names(st, &flex),
@@ -550,6 +558,7 @@ fn build_context(st: &Statics, f: Filter, stats: Option<&StatsData>, comps: Opti
                 pct(comp.top4),
                 pct(comp.win),
                 d.play_rate,
+                stars,
                 items.join("；")
             );
         }
@@ -632,7 +641,11 @@ mod tests {
     #[ignore]
     fn print_context() {
         let st: Statics = crate::cache::load("statics.bin").expect("statics");
-        let f: Filter = crate::cache::load("filter.bin").unwrap_or_default();
+        let mut f: Filter = crate::cache::load("filter.bin").unwrap_or_default();
+        // 和程式一樣跟著最新版本
+        if let Some(p) = crate::cache::load::<Vec<u32>>("patches.bin").and_then(|v| v.first().copied()) {
+            f.patch = f.patch.max(p);
+        }
         let stats: Option<StatsData> = crate::cache::load(&crate::cache::stats_key(&f));
         let comps: Option<CompsData> = crate::cache::load(&crate::cache::comps_key(&f));
         let s = build_context(&st, f, stats.as_ref(), comps.as_ref());

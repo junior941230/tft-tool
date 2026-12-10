@@ -43,6 +43,11 @@ pub fn top_bar(app: &mut App, ctx: &egui::Context) {
                         ui.selectable_value(&mut f.patch, p, patch_label(p));
                     }
                 });
+            if f.patch != app.filter.patch {
+                // 選最新版 → 之後跟著最新版；選舊版 → 固定在那個版本
+                app.patch_pinned = f.patch != app.patches[0];
+                crate::cache::save("patch_pin.bin", &app.patch_pinned);
+            }
             app.set_filter(f);
 
             if app.is_loading() {
@@ -294,7 +299,12 @@ fn comps_tab(app: &mut App, ui: &mut Ui) {
                 row.col(|ui| {
                     ui.vertical(|ui| {
                         ui.add_space(2.0);
-                        ui.label(RichText::new(crate::detail::comp_name(st, c)).strong());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(crate::detail::comp_name(st, c)).strong());
+                            for l in c.detail.labels(st) {
+                                tag_chip(ui, l);
+                            }
+                        });
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
                             // 和網站一樣：核心（依費用）＋彈性
@@ -652,6 +662,18 @@ pub(crate) fn item_icon_tip(ui: &mut Ui, icons: &mut IconStore, st: &Statics, id
     if r.clicked() {
         icons.nav = Some(crate::app::Nav::Item(id.to_string()));
     }
+}
+
+/// 陣容標籤（5 級賭、速 8、吃雞率高…）
+pub(crate) fn tag_chip(ui: &mut Ui, label: &str) {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(30, 50, 80))
+        .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(50, 100, 170)))
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(5, 1))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).small().color(Color32::from_rgb(200, 220, 255)));
+        });
 }
 
 fn trait_chip(ui: &mut Ui, icons: &mut IconStore, st: &Statics, id: &str, tier: u8) {

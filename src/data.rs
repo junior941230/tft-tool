@@ -150,6 +150,10 @@ struct RawComp {
     lvl9_comps: Vec<RawVariant>,
     top_players: Vec<serde_json::Value>,
     code: Option<String>,
+    lp_delta_single_spat: f64,
+    lp_delta_no_spat: f64,
+    /// [裝備, 次數, ...]
+    general_items: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -185,6 +189,7 @@ pub fn parse_comps(bytes: &[u8]) -> Result<CompsData, String> {
 
 fn comp_row(c: RawComp, total: f32) -> CompRow {
     let n = c.count.max(1) as f64;
+    let (lv789, three_stars, tags) = comp_tags(&c);
 
     let share = |x: f64| (x / n).min(1.0) as f32;
     // 英雄出現率（不分星級加總）
@@ -296,8 +301,69 @@ fn comp_row(c: RawComp, total: f32) -> CompRow {
             lvl9,
             top_players,
             code: c.code.unwrap_or_default(),
+            lv789,
+            three_stars,
+            tags,
         },
     }
+}
+
+/// tactics.tools 陣容標籤（網頁 JS 的算法）裡不需要英雄費用的部分：
+/// 7/8/9 級的 (場數, 名次總和)、三星英雄出現次數、特性標籤（TAG_*，順序和網頁相同）。
+/// 打法標籤要用到費用，畫面上再用 `CompDetail::play_style` 算。
+/// 「吃海克斯」要用到海克斯等級資料，這裡沒有，不判斷。
+fn comp_tags(c: &RawComp) -> ([(f32, f32); 3], Vec<(String, f32)>, Vec<u8>) {
+    let mut lv = [(0.0f32, 0.0f32); 3];
+    for (level, cnt, sum) in &c.levels {
+        let i = *level as i64 - 7;
+        if (0..3).contains(&i) {
+            lv[i as usize] = (*cnt as f32, *sum as f32);
+        }
+    }
+    let mut three: Vec<(String, f32)> = Vec::new();
+    for (id, star, cnt, _) in &c.units {
+        if *star >= 3.0 {
+            match three.iter_mut().find(|t| t.0 == *id) {
+                Some(t) => t.1 += *cnt as f32,
+                None => three.push((id.clone(), *cnt as f32)),
+            }
+        }
+    }
+    three.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let n = c.count.max(1) as f64;
+    let mut tags = Vec::new();
+    // 吃轉職：帶徽章的比例 × (帶一個徽章的 LP − 沒帶的 LP) > 2.5
+    let emblems: f64 = c
+        .general_items
+        .iter()
+        .filter_map(|v| {
+            let a = v.as_array()?;
+            let id = a.first()?.as_str()?;
+            id.contains("Emblem").then(|| a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0))
+        })
+        .sum::<f64>()
+        / n;
+    if (c.lp_delta_single_spat - c.lp_delta_no_spat) * emblems > 2.5 {
+        tags.push(crate::model::TAG_EMBLEMS);
+    }
+    // 吃裝備：一般裝備的名次差最好的 10 個加總 < −2.7
+    let mut d: Vec<f64> = c
+        .item_deltas
+        .iter()
+        .filter(|(_, it, _)| crate::model::item_cat(it) == crate::model::ItemCat::Normal && !it.contains("Component"))
+        .map(|x| x.2)
+        .collect();
+    d.sort_by(|a, b| a.total_cmp(b));
+    if -d.iter().take(10).sum::<f64>() > 2.7 {
+        tags.push(crate::model::TAG_ITEMS);
+    }
+    if c.win as f64 / n >= 0.15 {
+        tags.push(crate::model::TAG_HIGH_WIN);
+    } else if c.top4 as f64 / n >= 0.55 {
+        tags.push(crate::model::TAG_CONSISTENT);
+    }
+    (lv, three, tags)
 }
 
 /// 核心／彈性英雄，照 tactics.tools 網頁的算法：
@@ -811,6 +877,24 @@ mod comp_tests {
             let flex: Vec<&str> = c.detail.flex.iter().map(|x| x.0.as_str()).collect();
             let stars: Vec<String> = c.detail.star_scores.iter().map(|(u, a, b)| format!("{u}:{}:{}", a.unwrap_or(f32::NAN), b.unwrap_or(f32::NAN))).collect();
             println!("{}|{}|{}|{}|{}", c.carries.iter().take(2).cloned().collect::<Vec<_>>().join(","), c.count, core.join(","), flex.join(","), stars.join(";"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod comp_tag_tests {
+    /// 印出陣容標籤，和 tactics.tools 網頁比對：COMPS_JSON 指向下載的 team-compositions JSON
+    #[test]
+    #[ignore]
+    fn print_comp_tags() {
+        let path = std::env::var("COMPS_JSON").expect("COMPS_JSON");
+        let st: crate::model::Statics = crate::cache::load("statics.bin").expect("statics");
+        let data = super::parse_comps(&std::fs::read(path).unwrap()).unwrap();
+        let mut comps = data.comps;
+        comps.sort_by(|a, b| b.count.cmp(&a.count));
+        for c in comps.iter().take(25) {
+            let carries: Vec<&str> = c.carries.iter().take(3).map(|u| st.en(u)).collect();
+            println!("{:>5} {:.2} {:?} {:?}", c.count, c.place, carries, c.detail.labels(&st));
         }
     }
 }
