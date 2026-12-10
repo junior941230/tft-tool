@@ -157,7 +157,7 @@ impl App {
                 item_tab: arg_value("tab=").and_then(|t| t.parse().ok()).unwrap_or(0),
             },
             board: cache::load("board.bin").unwrap_or_default(),
-            board_ui: Default::default(),
+            board_ui: crate::board::BoardUi::new(),
             timings: Timings::default(),
             tx,
             rx,

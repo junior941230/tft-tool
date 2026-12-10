@@ -57,9 +57,20 @@ impl Board {
     }
 }
 
+/// 存起來的隊伍（teams.bin）
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SavedTeam {
+    pub name: String,
+    pub board: Board,
+}
+
 /// 棋盤分頁自己的介面狀態
 #[derive(Default)]
 pub struct BoardUi {
+    pub teams: Vec<SavedTeam>,
+    team_name: String,
+    /// 按過一次刪除、等待確認的隊伍
+    team_del: Option<usize>,
     pub sel: Option<usize>,
     pub item_cat: Option<ItemCat>,
     pub item_search: String,
@@ -79,6 +90,9 @@ pub struct BoardUi {
 }
 
 impl BoardUi {
+    pub fn new() -> Self {
+        BoardUi { teams: crate::cache::load("teams.bin").unwrap_or_default(), ..Default::default() }
+    }
     fn training(&self) -> bool {
         self.saved_board.is_some()
     }
@@ -292,6 +306,8 @@ pub fn board_tab(app: &mut App, ui: &mut Ui) {
                 if bs.training() {
                     trainer_panel(ui, icons, st, board, bs, &all);
                 } else {
+                    teams_panel(ui, icons, st, board, bs, &traits);
+                    ui.separator();
                     smeech_panel(ui, icons, st, board, bs, &all);
                     ui.separator();
                     editor(ui, icons, st, board, bs, &items);
@@ -375,6 +391,128 @@ pub fn board_tab(app: &mut App, ui: &mut Ui) {
 
     if app.board != before && !app.board_ui.training() {
         crate::cache::save("board.bin", &app.board);
+    }
+}
+
+/// 沒取名時的預設名稱：人數最多的兩個已啟動非獨特羈絆，例如「6 星守 4 決鬥家」；撞名就加編號
+fn auto_team_name(st: &Statics, traits: &[TraitCount], teams: &[SavedTeam]) -> String {
+    let mut top: Vec<&TraitCount> = traits.iter().filter(|t| t.active > 0 && t.tiers.len() > 1).collect();
+    top.sort_by(|a, b| b.count.cmp(&a.count).then(b.style().cmp(&a.style())));
+    let base = match top.len() {
+        0 => "隊伍".to_string(),
+        _ => top.iter().take(2).map(|t| format!("{} {}", t.count, st.name(&t.id))).collect::<Vec<_>>().join(" "),
+    };
+    let taken = |n: &str| teams.iter().any(|t| t.name == n);
+    if !top.is_empty() && !taken(&base) {
+        return base;
+    }
+    (2..).map(|k| format!("{base} {k}")).find(|n| !taken(n)).unwrap_or(base)
+}
+
+/// 已存隊伍：把目前棋盤存起來，之後點一下叫出
+fn teams_panel(ui: &mut Ui, icons: &mut IconStore, st: &Statics, board: &mut Board, bs: &mut BoardUi, traits: &[TraitCount]) {
+    let title = RichText::new(format!("已存隊伍（{}）", bs.teams.len())).strong().size(15.0);
+    let mut changed = false;
+    egui::CollapsingHeader::new(title).id_salt("board_teams").default_open(true).show(ui, |ui| {
+        let n = board.units().count();
+        let auto = auto_team_name(st, traits, &bs.teams);
+        let saved = bs.teams.iter().any(|t| t.board == *board);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut bs.team_name)
+                    .id(egui::Id::new("board_team_name"))
+                    .hint_text(auto.as_str())
+                    .desired_width((ui.available_width() - 90.0).clamp(120.0, 260.0)),
+            );
+            let name = match bs.team_name.trim() {
+                "" => auto.clone(),
+                s => s.to_string(),
+            };
+            let exists = bs.teams.iter().position(|t| t.name == name);
+            let (label, hint) = match exists {
+                _ if saved => ("已儲存", "目前的棋盤已經存過了"),
+                Some(_) => ("覆蓋隊伍", "已經有同名的隊伍，會用目前的棋盤取代"),
+                None => ("儲存隊伍", "把目前棋盤（英雄、星級、裝備）存起來；沒填名稱會用羈絆當名稱"),
+            };
+            let btn = ui.add_enabled(n > 0 && !saved, egui::Button::new(label)).on_hover_text(hint).on_disabled_hover_text(hint);
+            if btn.clicked() {
+                let t = SavedTeam { name, board: board.clone() };
+                match exists {
+                    Some(i) => bs.teams[i] = t,
+                    None => bs.teams.insert(0, t),
+                }
+                bs.team_name.clear();
+                bs.team_del = None;
+                changed = true;
+            }
+        });
+        if bs.teams.is_empty() {
+            ui.weak("擺好棋盤後按「儲存隊伍」，之後點一下就能叫出來");
+            return;
+        }
+        ui.add_space(2.0);
+        let mut load = None;
+        let mut del = None;
+        for (i, t) in bs.teams.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let row_w = (ui.available_width() - 70.0).max(160.0);
+                let (rect, r) = ui.allocate_exact_size(vec2(row_w, 30.0), Sense::click());
+                let current = t.board == *board;
+                let visuals = ui.visuals();
+                let bg = if r.hovered() {
+                    visuals.widgets.hovered.weak_bg_fill
+                } else if current {
+                    visuals.selection.bg_fill.gamma_multiply(0.35)
+                } else {
+                    visuals.faint_bg_color
+                };
+                let painter = ui.painter_at(rect);
+                painter.rect_filled(rect, 4.0, bg);
+                // 名稱（太長就截掉）
+                let name_w = (row_w * 0.32).clamp(80.0, 150.0);
+                let mut job = egui::text::LayoutJob::simple_singleline(t.name.clone(), egui::FontId::proportional(14.0), visuals.strong_text_color());
+                job.wrap = egui::text::TextWrapping::truncate_at_width(name_w - 10.0);
+                let galley = ui.fonts(|f| f.layout_job(job));
+                painter.galley(pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
+                // 英雄小圖示，依費用排序，放不下就不畫
+                let mut units: Vec<&BoardUnit> = t.board.units().collect();
+                units.sort_by_key(|u| std::cmp::Reverse(st.cost(&u.id)));
+                let mut x = rect.left() + name_w;
+                for u in units {
+                    if x + 24.0 > rect.right() - 4.0 {
+                        break;
+                    }
+                    let ir = egui::Rect::from_min_size(pos2(x, rect.center().y - 12.0), vec2(24.0, 24.0));
+                    paint_icon(ui, icons, ir, st.icon(&u.id), Some(cost_color(st.cost(&u.id))));
+                    x += 26.0;
+                }
+                let names: Vec<&str> = t.board.units().map(|u| st.name(&u.id)).collect();
+                if r.on_hover_text(format!("{}\n{}\n點一下叫出到棋盤", t.name, names.join("、"))).clicked() {
+                    load = Some(i);
+                }
+                if bs.team_del == Some(i) {
+                    let sure = egui::Button::new(RichText::new("確定？").color(Color32::from_rgb(230, 90, 90)));
+                    if ui.add(sure).on_hover_text("再按一次刪除這個隊伍").clicked() {
+                        del = Some(i);
+                    }
+                } else if ui.button("刪除").clicked() {
+                    bs.team_del = Some(i);
+                }
+            });
+        }
+        if let Some(i) = load {
+            *board = bs.teams[i].board.clone();
+            bs.sel = None;
+            bs.team_del = None;
+        }
+        if let Some(i) = del {
+            bs.teams.remove(i);
+            bs.team_del = None;
+            changed = true;
+        }
+    });
+    if changed {
+        crate::cache::save("teams.bin", &bs.teams);
     }
 }
 
