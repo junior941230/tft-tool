@@ -14,7 +14,7 @@ pub fn top_bar(app: &mut App, ctx: &egui::Context) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             for (tab, label) in
-                [(Tab::Comps, "熱門陣容"), (Tab::Units, "英雄"), (Tab::Items, "裝備"), (Tab::Traits, "羈絆"), (Tab::Board, "棋盤"), (Tab::Ask, "問答")]
+                [(Tab::Comps, "熱門陣容"), (Tab::Units, "英雄"), (Tab::Items, "裝備"), (Tab::Traits, "羈絆"), (Tab::Augments, "海克斯"), (Tab::Board, "棋盤"), (Tab::Ask, "問答")]
             {
                 let text = RichText::new(label).size(16.0);
                 ui.selectable_value(&mut app.tab, tab, text);
@@ -110,7 +110,7 @@ fn ago(ts: u64) -> String {
 
 pub fn central(app: &mut App, ui: &mut Ui) {
     // 棋盤分頁的搜尋和費用篩選放在右邊英雄池上方
-    if !matches!(app.tab, Tab::Board | Tab::Ask) {
+    if !matches!(app.tab, Tab::Board | Tab::Ask | Tab::Augments) {
         toolbar(app, ui);
     }
     ui.add_space(4.0);
@@ -122,6 +122,7 @@ pub fn central(app: &mut App, ui: &mut Ui) {
         Tab::Traits => traits_tab(app, ui),
         Tab::Board => crate::board::board_tab(app, ui),
         Tab::Ask => crate::ask::ask_tab(app, ui),
+        Tab::Augments => crate::augments::augments_tab(app, ui),
     });
 }
 

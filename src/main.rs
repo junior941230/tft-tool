@@ -2,6 +2,7 @@
 
 mod app;
 mod ask;
+mod augments;
 mod board;
 mod cache;
 mod data;

@@ -24,6 +24,7 @@ pub enum Msg {
     NewPatches(Vec<u32>),
     Entity(EntityKey, Result<EntityDetail, String>),
     Icon(String, Option<egui::ColorImage>),
+    Augments(Result<crate::augments::AugmentData, String>),
 }
 
 fn client() -> &'static reqwest::blocking::Client {
@@ -166,6 +167,23 @@ fn apply_ddragon(st: &mut Statics) -> Result<(), String> {
     Ok(())
 }
 
+/// 海克斯強度表（MetaTFT）：強度表 + 繁中名稱 + 英文名稱（搜尋用）
+pub fn fetch_augments(tx: Sender<Msg>, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let r = (|| {
+            let tiers = get(crate::augments::TIERS_URL)?;
+            let set = serde_json::from_slice::<serde_json::Value>(&tiers)
+                .ok()
+                .and_then(|v| v["tft_set"].as_str().map(String::from))
+                .ok_or("海克斯強度表沒有賽季資訊")?;
+            let zh = get(&crate::augments::lookup_url(&set, "zh_tw"))?;
+            let en = get(&crate::augments::lookup_url(&set, "en_us")).ok();
+            crate::augments::parse(&tiers, &zh, en.as_deref())
+        })();
+        notify(&tx, &ctx, Msg::Augments(r));
+    });
+}
+
 pub fn fetch_statics(tx: Sender<Msg>, ctx: egui::Context) {
     std::thread::spawn(move || {
         let t = Instant::now();
@@ -282,10 +300,20 @@ impl IconLoader {
 }
 
 fn load_icon(url: &str) -> Option<egui::ColorImage> {
+    // 海克斯圖示：網址後面加 "#r1"／"#r2"／"#r3" 表示要依稀有度上色
+    if let Some((base, frag)) = url.split_once('#') {
+        let rarity = frag.strip_prefix('r').and_then(|r| r.parse::<u8>().ok()).unwrap_or(0);
+        let rgba = load_rgba(base)?;
+        return Some(to_color_image(crate::augments::tint_icon(&rgba, rarity)));
+    }
+    load_rgba(url).map(to_color_image)
+}
+
+fn load_rgba(url: &str) -> Option<image::RgbaImage> {
     let path = cache::icon_path(url);
     if let Ok(bytes) = std::fs::read(&path) {
         if let Ok(img) = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png) {
-            return Some(to_color_image(img.to_rgba8()));
+            return Some(img.to_rgba8());
         }
     }
     let bytes = get(url).ok()?;
@@ -298,7 +326,7 @@ fn load_icon(url: &str) -> Option<egui::ColorImage> {
     };
     let rgba = small.to_rgba8();
     let _ = rgba.save_with_format(&path, image::ImageFormat::Png);
-    Some(to_color_image(rgba))
+    Some(rgba)
 }
 
 #[cfg(test)]

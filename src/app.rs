@@ -14,6 +14,7 @@ pub enum Tab {
     Traits,
     Board,
     Ask,
+    Augments,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,7 +56,7 @@ pub struct Timings {
 
 pub struct UiState {
     /// 每個頁籤各自的搜尋字串
-    pub search: [String; 6],
+    pub search: [String; 7],
     pub cost: Option<u8>,
     pub item_cat: Option<ItemCat>,
     /// 每個頁籤的 (排序欄位, 是否遞增)
@@ -104,6 +105,10 @@ pub struct App {
     /// 使用者手動選了舊版本（不要自動跳到最新版）
     pub patch_pinned: bool,
     pub ask: crate::ask::AskState,
+    /// 海克斯強度表（MetaTFT）
+    pub augments: Option<crate::augments::AugmentData>,
+    pub aug_error: Option<String>,
+    pub aug_ui: crate::augments::AugUi,
     pub timings: Timings,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -135,6 +140,7 @@ impl App {
             Some("traits") => Tab::Traits,
             Some("board") => Tab::Board,
             Some("ask") => Tab::Ask,
+            Some("augments") => Tab::Augments,
             _ => Tab::Comps,
         };
         let mut app = Self {
@@ -170,6 +176,9 @@ impl App {
             board_ui: crate::board::BoardUi::new(),
             patch_pinned,
             ask: crate::ask::AskState::new(),
+            augments: cache::load("augments.bin"),
+            aug_error: None,
+            aug_ui: Default::default(),
             timings: Timings::default(),
             tx,
             rx,
@@ -194,6 +203,9 @@ impl App {
         if now_secs().saturating_sub(app.statics.fetched_at) > net::STATICS_MAX_AGE {
             app.statics_pending = true;
             net::fetch_statics(app.tx.clone(), app.ctx.clone());
+        }
+        if app.augments.as_ref().is_none_or(|d| now_secs().saturating_sub(d.fetched_at) > crate::augments::MAX_AGE) {
+            net::fetch_augments(app.tx.clone(), app.ctx.clone());
         }
         let latest = app.patches[0];
         net::probe_patches(latest, app.tx.clone(), app.ctx.clone());
@@ -337,6 +349,14 @@ impl App {
                         Err(_) => {}
                     }
                 }
+                Msg::Augments(r) => match r {
+                    Ok(d) => {
+                        cache::save("augments.bin", &d);
+                        self.augments = Some(d);
+                        self.aug_error = None;
+                    }
+                    Err(e) => self.aug_error = Some(e),
+                },
                 Msg::NewPatches(ps) => {
                     merge_patches(&mut self.patches, &ps);
                     cache::save("patches.bin", &self.patches);
