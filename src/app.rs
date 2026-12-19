@@ -105,6 +105,7 @@ pub struct App {
     /// 使用者手動選了舊版本（不要自動跳到最新版）
     pub patch_pinned: bool,
     pub ask: crate::ask::AskState,
+    pub updater: crate::update::Updater,
     /// 海克斯強度表（MetaTFT）
     pub augments: Option<crate::augments::AugmentData>,
     pub aug_error: Option<String>,
@@ -176,6 +177,7 @@ impl App {
             board_ui: crate::board::BoardUi::new(),
             patch_pinned,
             ask: crate::ask::AskState::new(),
+            updater: crate::update::Updater::new(&ctx),
             augments: cache::load("augments.bin"),
             aug_error: None,
             aug_ui: Default::default(),
@@ -437,6 +439,7 @@ impl eframe::App for App {
         self.handle_messages();
         self.prefetch_entities();
         self.check_statics();
+        crate::update::banner(&mut self.updater, ctx);
         ui::top_bar(self, ctx);
         ui::status_bar(self, ctx);
         egui::CentralPanel::default().show(ctx, |ui| ui::central(self, ui));

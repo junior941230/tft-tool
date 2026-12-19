@@ -15,6 +15,7 @@ mod search;
 mod smeech;
 mod trainer;
 mod ui;
+mod update;
 
 use eframe::egui;
 use std::time::Instant;
