@@ -273,7 +273,10 @@ impl App {
         let Some(stats) = self.stats.get(&self.filter) else { return };
         // 缺英雄，或英雄沒有羈絆（棋盤要算羈絆）→ 重抓一次
         let missing = |id: &str| self.statics.entry(id).is_none_or(|e| e.cost > 0 && e.traits.is_empty());
-        if stats.units.iter().any(|u| missing(&u.id)) {
+        // 一半以上的裝備沒有圖示 → 存下來的資料是舊版程式解析失敗的，也重抓
+        let used = stats.items.iter().filter(|i| i.count > 0);
+        let (total, blank) = used.fold((0, 0), |(t, b), i| (t + 1, b + self.statics.icon(&i.id).is_none() as usize));
+        if stats.units.iter().any(|u| missing(&u.id)) || blank * 2 > total {
             self.statics_retried = true;
             self.statics_pending = true;
             net::fetch_statics(self.tx.clone(), self.ctx.clone());

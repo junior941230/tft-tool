@@ -501,7 +501,13 @@ struct CdEffect {
     min_units: Option<u32>,
 }
 
-/// CDragon 的 `.tex` 資產路徑 → 可下載的 PNG 網址
+/// CDragon 的圖示路徑有兩種寫法：遊戲原始的 `.tex`，或已經換成 `.png`
+fn is_image_path(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    p.ends_with(".tex") || p.ends_with(".png")
+}
+
+/// CDragon 的 `.tex`／`.png` 資產路徑 → 可下載的 PNG 網址
 pub fn cd_icon_url(path: &str) -> String {
     let p = path.to_ascii_lowercase();
     let p = p.strip_suffix(".tex").map(|s| format!("{s}.png")).unwrap_or(p);
@@ -698,7 +704,7 @@ pub fn parse_statics(bytes: &[u8]) -> Result<Statics, String> {
 
     for it in raw.items {
         let (Some(id), Some(name)) = (it.api_name, it.name) else { continue };
-        let icon = it.icon.filter(|s| s.ends_with(".tex")).map(|s| cd_icon_url(&s)).unwrap_or_default();
+        let icon = it.icon.filter(|s| is_image_path(s)).map(|s| cd_icon_url(&s)).unwrap_or_default();
         let parts = it.composition.unwrap_or_default();
         map.insert(id, StaticEntry { name, icon, parts, ..Default::default() });
     }
@@ -896,5 +902,22 @@ mod comp_tag_tests {
             let carries: Vec<&str> = c.carries.iter().take(3).map(|u| st.en(u)).collect();
             println!("{:>5} {:.2} {:?} {:?}", c.count, c.place, carries, c.detail.labels(&st));
         }
+    }
+}
+
+#[cfg(test)]
+mod statics_tests {
+    /// Community Dragon 的裝備圖示路徑 `.tex` 和 `.png` 都要收
+    #[test]
+    fn item_icons_accept_tex_and_png() {
+        let json = br#"{"items":[
+            {"apiName":"A","name":"a","icon":"ASSETS/X/A.tex"},
+            {"apiName":"B","name":"b","icon":"tft/x/t_b.png"},
+            {"apiName":"C","name":"c","icon":""}
+        ],"sets":{}}"#;
+        let st = super::parse_statics(json).unwrap();
+        assert_eq!(st.icon("A"), Some("https://raw.communitydragon.org/latest/game/assets/x/a.png"));
+        assert_eq!(st.icon("B"), Some("https://raw.communitydragon.org/latest/game/tft/x/t_b.png"));
+        assert_eq!(st.icon("C"), None);
     }
 }
